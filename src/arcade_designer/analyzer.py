@@ -100,8 +100,12 @@ class Placement:
     center_x: str | None
     center_y: str | None
     line: int
+    end_line: int = 0  # last line of the constructor call
     appended: bool = False
     computed: bool = False
+
+    def covers(self, line: int) -> bool:
+        return self.line <= line <= max(self.line, self.end_line)
 
     def value(self, name: str) -> str | None:
         return self.arguments.get(name, self.defaults.get(name))
@@ -204,6 +208,9 @@ class _Source:
 
     def line(self, node: cst.CSTNode) -> int:
         return self.positions[node].start.line
+
+    def end_line(self, node: cst.CSTNode) -> int:
+        return self.positions[node].end.line
 
 
 def analyze(folder: Path) -> Project:
@@ -517,7 +524,7 @@ def _read_main_view(project: Project, sources: dict[str, _Source]) -> None:
             for name, call in finder.found:
                 project.placements.append(Placement(
                     variable="", view_class=name, arguments=_call_arguments(call, subviews[name], source),
-                    defaults=_defaults(subviews[name]), center_x=None, center_y=None, line=source.line(call), computed=True))
+                    defaults=_defaults(subviews[name]), center_x=None, center_y=None, line=source.line(call), end_line=source.end_line(call), computed=True))
             continue
 
         for small in statement.body:
@@ -529,7 +536,8 @@ def _read_main_view(project: Project, sources: dict[str, _Source]) -> None:
                     placement = Placement(
                         variable=target, view_class=name,
                         arguments=_call_arguments(value, subviews[name], source),
-                        defaults=_defaults(subviews[name]), center_x=None, center_y=None, line=source.line(statement))
+                        defaults=_defaults(subviews[name]), center_x=None, center_y=None, line=source.line(statement),
+                        end_line=source.end_line(statement))
                     by_variable[target] = placement
                     project.placements.append(placement)
                     if target.startswith("self."):

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from .analyzer import Project, Role, Severity, analyze
+from .preview import run_preview
 from .scaffold import ScaffoldError, init_project
 
 
@@ -22,6 +23,11 @@ def main(argv: list[str] | None = None) -> int:
     inspect.add_argument("folder", type=Path)
     inspect.add_argument("--hints", action="store_true", help="also show style hints")
 
+    preview = commands.add_parser("preview", help="run the model and main view and list the sprites")
+    preview.add_argument("folder", type=Path)
+    preview.add_argument("--output", type=Path, help="folder for the sprite images")
+    preview.add_argument("--timeout", type=float, default=10.0)
+
     args = parser.parse_args(argv)
     if args.command == "init":
         try:
@@ -34,8 +40,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     project = analyze(args.folder)
+    if args.command == "preview":
+        return _print_preview(project, args.output, args.timeout)
     print(format_project(project, show_hints=args.hints))
     return 1 if project.has_errors else 0
+
+
+def _print_preview(project: Project, output: Path | None, timeout: float) -> int:
+    result = run_preview(project, output, timeout=timeout)
+    for sprite in result.sprites:
+        if sprite.placement is None:
+            status = "not placed by the main view"
+        elif sprite.placement.movable:
+            status = "movable"
+        else:
+            status = "locked: position computed in code"
+        print(f"{sprite.class_name:20} center ({sprite.center_x:g}, {sprite.center_y:g})  "
+              f"size {sprite.width:g} x {sprite.height:g}  {sprite.file}:{sprite.line}  {status}")
+    if result.model_state:
+        print("Model state: " + ", ".join(f"{k}={v}" for k, v in result.model_state.items()))
+    print(f"Images in {result.output}  ({result.seconds:.2f} s)")
+    if result.error:
+        print(f"error: {result.error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def format_project(project: Project, *, show_hints: bool = False) -> str:
