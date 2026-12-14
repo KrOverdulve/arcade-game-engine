@@ -1,0 +1,200 @@
+"""Smoke tests for the editor, offscreen: the whole loop from click to code and back."""
+
+import os
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidget  # noqa: E402
+
+from arcade_designer.editor.app import MainWindow  # noqa: E402
+from arcade_designer.editor.canvas import SpriteItem  # noqa: E402
+from arcade_designer.editor.dialogs import BindingDialog, model_call_paths  # noqa: E402
+from arcade_designer import codewriter as cw  # noqa: E402
+from arcade_designer.scaffold import CONFIG_FILE, init_project  # noqa: E402
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+def wait_for_preview(window: MainWindow, timeout: float = 20) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window._shown == window.generation:
+            return
+        time.sleep(0.02)
+    raise TimeoutError("preview did not finish")
+
+
+@pytest.fixture(autouse=True)
+def track_shown(monkeypatch):
+    original = MainWindow._preview_finished
+
+    def finished(self, generation, preview):
+        original(self, generation, preview)
+        if generation == self.generation:
+            self._shown = generation
+
+    monkeypatch.setattr(MainWindow, "_preview_finished", finished)
+    monkeypatch.setattr(MainWindow, "_shown", -1, raising=False)
+
+
+def sprite_items(window: MainWindow) -> list[SpriteItem]:
+    return sorted((i for i in window.canvas.scene().items() if isinstance(i, SpriteItem)), key=lambda i: i.zValue())
+
+
+def answer(monkeypatch, button):
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: button)
+
+
+def test_new_folder_asks_and_generates_starter_code(qapp, tmp_path, monkeypatch):
+    answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    window = MainWindow(tmp_path / "space_race")
+    (tmp_path / "space_race").mkdir(exist_ok=True)
+    assert window.open_folder(tmp_path / "space_race")
+    assert (tmp_path / "space_race" / CONFIG_FILE).exists()
+    assert window.project.window.title == '"Space Race"'
+    wait_for_preview(window)
+    assert window.preview_error is None
+    window.close()
+
+
+def test_declining_changes_nothing(qapp, tmp_path, monkeypatch):
+    answer(monkeypatch, QMessageBox.StandardButton.No)
+    window = MainWindow()
+    assert not window.open_folder(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    window.close()
+
+
+def test_existing_code_is_adopted_once(qapp, tmp_path, monkeypatch):
+    shutil.copytree(FIXTURES / "teller_spritelist", tmp_path / "t")
+    answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    window = MainWindow(tmp_path / "t")
+    wait_for_preview(window)
+    assert [i.sprite.class_name for i in sprite_items(window)] == ["CirkelView", "DotsView"]
+    assert (tmp_path / "t" / CONFIG_FILE).exists()
+    window.close()
+
+    answer(monkeypatch, None)  # asking again would return None and fail the open
+    window = MainWindow(tmp_path / "t")
+    assert window.project is not None
+    window.close()
+
+
+def test_drag_writes_code_and_reloads(qapp, tmp_path):
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    assert window.run_edit(cw.add_game_object, "Ball", x=400, y=300, width=40, height=40)
+    wait_for_preview(window)
+    [item] = sprite_items(window)
+    assert item.movable and item.resizable
+
+    # What the canvas reports when the student drops the ball elsewhere and makes it bigger.
+    window.apply_geometry(item.placement, 120, 90, 60, 60)
+    wait_for_preview(window)
+    text = (tmp_path / "gameview.py").read_text()
+    assert "ball_view = BallView(self.model.ball, 60, 60)" in text
+    assert "ball_view.center_x = 120\n        ball_view.center_y = 90" in text
+    [item] = sprite_items(window)
+    assert (item.sprite.center_x, item.sprite.center_y, item.sprite.width) == (120, 90, 60)
+    window.close()
+
+
+def test_scene_coordinates_flip_y(qapp, tmp_path):
+    init_project(tmp_path, width=800, height=600)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Ball", x=100, y=50, width=20, height=20)
+    wait_for_preview(window)
+    [item] = sprite_items(window)
+    assert (item.pos().x(), item.pos().y()) == (90, 540)  # top-left in Qt: 600 - 50 - 10
+    assert item.center() == (100, 50)
+    window.close()
+
+
+def test_errors_keep_last_picture_and_show_banner(qapp, tmp_path):
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Ball", x=100, y=100)
+    wait_for_preview(window)
+    model = tmp_path / "ball.py"
+    model.write_text(model.read_text().replace("pass", "raise ValueError('oops')"))
+    window.reload()
+    wait_for_preview(window)
+    assert window.preview_error is not None and window.preview_error.file == "ball.py"
+    assert not window.banner.isHidden()
+    assert len(sprite_items(window)) == 1  # the last picture that worked
+    assert window.issues.item(0).text().startswith("ERROR")
+    window.close()
+
+
+def test_edit_errors_are_shown_not_raised(qapp, tmp_path, monkeypatch):
+    shutil.copytree(FIXTURES / "cirkel_teller", tmp_path / "c")
+    (tmp_path / "c" / CONFIG_FILE).write_text("{}")
+    messages = []
+    monkeypatch.setattr(MainWindow, "show_message", lambda self, text: messages.append(text))
+    window = MainWindow(tmp_path / "c")
+    assert window.run_edit(cw.move_subview, window.project.placements[0], 1, 1) is None
+    assert "computed" in messages[0]
+    window.close()
+
+
+def test_binding_dialog(qapp, tmp_path):
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Player", x=10, y=10)
+    window.run_edit(cw.add_method, "Player", "jump")
+    assert model_call_paths(window.project) == ["player.jump"]
+
+    dialog = BindingDialog(window.project)
+    dialog.event.setCurrentText("Key pressed")
+    dialog.key.setCurrentText("SPACE")
+    dialog.method.setCurrentText("player.jump")
+    assert dialog.problem() is None and "existing" in dialog.hint.text()
+    assert dialog.values() == ("on_key_press", "SPACE", "player.jump")
+    dialog.key.setCurrentText("NOPE")
+    assert "not an arcade key" in dialog.problem()
+
+    dialog.event.setCurrentText("Every frame (on_update)")
+    dialog.method.setCurrentText("tick")
+    assert dialog.problem() is None and "delta_time" in dialog.hint.text()
+    assert dialog.values() == ("on_update", None, "tick")
+
+    window.run_edit(cw.add_binding, "on_key_press", "SPACE", "player.jump")
+    assert window.events.table.rowCount() == 1
+    assert window.events.table.item(0, 1).text() == "SPACE"
+    window.close()
+
+
+def test_hierarchy_and_properties(qapp, tmp_path):
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Player", x=10, y=10)
+    window.run_edit(cw.add_property, "Player", "lives", "int", "3")
+    texts = []
+
+    def walk(item, depth=0):
+        texts.append("  " * depth + item.text(0))
+        for i in range(item.childCount()):
+            walk(item.child(i), depth + 1)
+
+    for i in range(window.hierarchy.topLevelItemCount()):
+        walk(window.hierarchy.topLevelItem(i))
+    assert texts == ["Window  (GameController)", "  GameView  (main view)", "    player_view  (PlayerView)",
+                     "Model", "  GameModel", "    Player"]
+
+    window.select(("placement", "player_view"))
+    table = window.properties.widget().findChild(QTableWidget)
+    assert table.item(0, 0).text() == "lives" and table.item(0, 2).text() == "3"
+    table.item(0, 2).setText("5")  # editing the start value writes the code
+    assert "self.lives = 5" in (tmp_path / "player.py").read_text()
+    window.close()

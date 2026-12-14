@@ -10,6 +10,7 @@ requires-python = ">=3.13"
 dependencies = [
     "arcade==4.0.0.dev7",
     "libcst>=1.5",
+    "PySide6>=6.8",
 ]
 
 [project.optional-dependencies]
@@ -17,6 +18,9 @@ dev = ["pytest>=8"]
 
 [project.scripts]
 arcade-designer = "arcade_designer.cli:main"
+
+[project.gui-scripts]
+arcade-designer-gui = "arcade_designer.editor.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

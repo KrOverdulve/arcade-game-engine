@@ -26,6 +26,17 @@ def read_config(folder: Path) -> dict:
     return json.loads((folder / CONFIG_FILE).read_text(encoding="utf-8"))
 
 
+def adopt_project(folder: Path) -> Path:
+    """Mark a folder with existing code as a designer project, without generating anything."""
+    folder = Path(folder)
+    if is_initialized(folder):
+        raise ScaffoldError(f"{folder} already contains a designer project ({CONFIG_FILE}).")
+    config = {"version": CONFIG_VERSION, "created": datetime.now().isoformat(timespec="seconds"), "adopted": True}
+    path = folder / CONFIG_FILE
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def render_template(template_name: str, **values: object) -> str:
     text = resources.files("arcade_designer.templates").joinpath(template_name).read_text(encoding="utf-8")
     return Template(text).substitute(values)

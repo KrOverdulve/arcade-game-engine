@@ -1,0 +1,471 @@
+"""The designer's main window.
+
+The loop is always the same: read the code (analyzer), run it (previewer, in a
+background thread), show it. Every change, by the designer or by the student
+in PyCharm, goes through the files and starts that loop again.
+"""
+
+import re
+import shutil
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QLabel, QMainWindow, QMessageBox,
+                               QPlainTextEdit, QVBoxLayout, QWidget)
+
+from .. import codewriter as cw
+from .. import naming
+from ..analyzer import Placement, Project, analyze
+from ..preview import Preview, run_preview
+from ..scaffold import CONFIG_FILE, adopt_project, init_project, is_initialized, read_config
+from .canvas import Canvas
+from .dialogs import BindingDialog, GameObjectDialog
+from .panels import (WINDOW, EventsPanel, HierarchyPanel, IssuesPanel, PropertiesPanel, model_key,
+                     placement_key)
+from .support import open_in_editor, parse_color
+
+RELOAD_DELAY_MS = 300
+
+
+class PreviewRunner(QObject):
+    """Runs previews in a background thread; results come back on the GUI thread."""
+
+    finished = Signal(int, object)  # generation, Preview
+
+    def start(self, generation: int, project: Project, output: Path, python: str | None) -> None:
+        def work() -> None:
+            self.finished.emit(generation, run_preview(project, output, python=python))
+
+        threading.Thread(target=work, daemon=True).start()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, folder: Path | None = None):
+        super().__init__()
+        self.folder: Path | None = None
+        self.project: Project | None = None
+        self.last_good: Preview | None = None
+        self.preview_error = None
+        self.generation = 0
+        self.selection = None
+        self.process: QProcess | None = None
+        self._signature: tuple = ()
+        self._temp = Path(tempfile.mkdtemp(prefix="arcade_designer_"))
+
+        self.resize(1400, 860)
+        self._build_ui()
+        self.runner = PreviewRunner()
+        self.runner.finished.connect(self._preview_finished)
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(self._schedule_reload)
+        self.watcher.fileChanged.connect(self._schedule_reload)
+        self.reload_timer = QTimer(self, singleShot=True, interval=RELOAD_DELAY_MS)
+        self.reload_timer.timeout.connect(self.reload)
+        self._update_actions()
+        if folder is not None:
+            self.open_folder(folder)
+        else:
+            self.setWindowTitle("Arcade Designer")
+
+    # ================================================================== UI
+
+    def _build_ui(self) -> None:
+        center = QWidget()
+        layout = QVBoxLayout(center)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.banner = QLabel()
+        self.banner.setWordWrap(True)
+        self.banner.setStyleSheet("background: #fde7e9; color: #8b0016; padding: 6px; border-bottom: 1px solid #e0a0a8")
+        self.banner.hide()
+        self.canvas = Canvas()
+        self.canvas.selection_changed.connect(self._canvas_selection)
+        self.canvas.edited.connect(self.apply_geometry, Qt.ConnectionType.QueuedConnection)
+        layout.addWidget(self.banner)
+        layout.addWidget(self.canvas)
+        self.setCentralWidget(center)
+
+        self.hierarchy = HierarchyPanel()
+        self.hierarchy.selected.connect(self.select)
+        self.properties = PropertiesPanel(self)
+        self.events = EventsPanel(self)
+        self.issues = IssuesPanel(self)
+        self.output = QPlainTextEdit(readOnly=True)
+        self.output.setMaximumBlockCount(5000)
+
+        self.hierarchy_dock = self._dock("Hierarchy", self.hierarchy, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.properties_dock = self._dock("Properties", self.properties, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.events_dock = self._dock("Events", self.events, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.issues_dock = self._dock("Issues", self.issues, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.output_dock = self._dock("Game output", self.output, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.tabifyDockWidget(self.events_dock, self.issues_dock)
+        self.tabifyDockWidget(self.issues_dock, self.output_dock)
+        self.events_dock.raise_()
+        self.resizeDocks([self.hierarchy_dock, self.properties_dock], [260, 360], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.events_dock], [200], Qt.Orientation.Vertical)
+
+        toolbar = self.addToolBar("Main")
+        toolbar.setMovable(False)
+        self.open_action = self._action(toolbar, "Open folder…", self.choose_folder, QKeySequence.StandardKey.Open)
+        toolbar.addSeparator()
+        self.add_action = self._action(toolbar, "Add game object…", self.add_game_object, "Ctrl+N")
+        self.bind_action = self._action(toolbar, "Bind event…", self.add_binding, "Ctrl+B")
+        toolbar.addSeparator()
+        self.run_action = self._action(toolbar, "▶ Run game", self.run_game, "Ctrl+R")
+        self.stop_action = self._action(toolbar, "■ Stop", self.stop_game, None)
+        toolbar.addSeparator()
+        self.code_action = self._action(toolbar, "Open in PyCharm", self.open_project_in_editor, None)
+        self.reload_action = self._action(toolbar, "Reload", self.reload, QKeySequence.StandardKey.Refresh)
+        self.fit_action = self._action(toolbar, "Zoom to fit", self.canvas.zoom_to_fit, "Ctrl+0")
+        self.snap_action = self._action(toolbar, "Snap to 10 px", self._toggle_snap, None)
+        self.snap_action.setCheckable(True)
+        self.snap_action.setChecked(True)
+        self.statusBar()
+
+    def _dock(self, title: str, widget: QWidget, area) -> QDockWidget:
+        dock = QDockWidget(title, self)
+        dock.setObjectName(title)
+        dock.setWidget(widget)
+        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable
+                         | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.addDockWidget(area, dock)
+        return dock
+
+    def _action(self, toolbar, text: str, slot, shortcut) -> QAction:
+        action = QAction(text, self)
+        if shortcut is not None:
+            action.setShortcut(QKeySequence(shortcut))
+        action.triggered.connect(slot)
+        toolbar.addAction(action)
+        return action
+
+    def _update_actions(self) -> None:
+        has_project = self.project is not None
+        running = self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning
+        for action in (self.add_action, self.bind_action, self.code_action, self.reload_action):
+            action.setEnabled(has_project)
+        self.run_action.setEnabled(has_project and not running and self.project.main_file is not None)
+        self.stop_action.setEnabled(running)
+
+    def _toggle_snap(self, on: bool) -> None:
+        self.canvas.snap = 10 if on else 1
+
+    # ================================================================== opening
+
+    def choose_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose the folder for your game")
+        if folder:
+            self.open_folder(Path(folder))
+
+    def open_folder(self, folder: Path) -> bool:
+        """Open a project folder, offering to generate the starter code the first time."""
+        folder = Path(folder).resolve()
+        if not is_initialized(folder):
+            if any(folder.glob("*.py")):
+                answer = QMessageBox.question(
+                    self, "Open existing code",
+                    f"{folder.name} already contains Python code that the designer did not create.\n\n"
+                    "Open it as it is? The designer will only change what you ask it to.")
+                if answer != QMessageBox.StandardButton.Yes:
+                    return False
+                adopt_project(folder)
+            else:
+                answer = QMessageBox.question(
+                    self, "New game", f"Generate the starter code for a new game in\n{folder}?")
+                if answer != QMessageBox.StandardButton.Yes:
+                    return False
+                title = folder.name.replace("_", " ").replace("-", " ").strip().title() or "My Game"
+                init_project(folder, title=title)
+
+        self.folder = folder
+        self.last_good = None
+        self.selection = None
+        self.canvas._fitted_size = None
+        if self.watcher.directories():
+            self.watcher.removePaths(self.watcher.directories())
+        if self.watcher.files():
+            self.watcher.removePaths(self.watcher.files())
+        self.watcher.addPath(str(folder))
+        self.reload()
+        return True
+
+    @property
+    def python(self) -> str | None:
+        """The interpreter for previews and runs: ``"python"`` in the config file, else the designer's own."""
+        if self.folder is None:
+            return None
+        try:
+            return read_config(self.folder).get("python")
+        except (OSError, ValueError):
+            return None
+
+    # ================================================================== the loop
+
+    def _code_signature(self) -> tuple:
+        """What the code looks like on disk; other changes (assets, __pycache__) need no reload."""
+        files = []
+        for path in sorted(self.folder.glob("*.py")):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            files.append((path.name, stat.st_mtime_ns, stat.st_size))
+        return tuple(files)
+
+    def _schedule_reload(self, *_args) -> None:
+        if self.folder is not None and self._code_signature() != self._signature:
+            self.reload_timer.start()
+
+    def reload(self) -> None:
+        if self.folder is None:
+            return
+        self._signature = self._code_signature()
+        self.project = analyze(self.folder)
+        project = self.project
+        self.setWindowTitle(f"{self.folder.name} – Arcade Designer")
+
+        files = [str(p) for p in self.folder.glob("*.py")]
+        stale = set(self.watcher.files()) - set(files)
+        if stale:
+            self.watcher.removePaths(list(stale))
+        new = [f for f in files if f not in self.watcher.files()]
+        if new:
+            self.watcher.addPaths(new)
+
+        self.hierarchy.show_project(project)
+        self.events.show_project(project)
+        if self.selection is not None and not self._selection_exists(self.selection):
+            self.selection = None
+        self.hierarchy.select_key(self.selection)
+        self.properties.show_key(project, self.selection)
+        self._show_issues()
+        self._update_actions()
+
+        self.generation += 1
+        output = self._temp / f"preview_{self.generation}"
+        self.statusBar().showMessage("Running your model and view…")
+        self.runner.start(self.generation, project, output, self.python)
+
+    def _selection_exists(self, key) -> bool:
+        if key == WINDOW:
+            return True
+        if key[0] == "placement":
+            return any(placement_key(p) == key for p in self.project.placements)
+        return key[1] in self.project.classes
+
+    def _preview_finished(self, generation: int, preview: Preview) -> None:
+        if generation != self.generation:
+            shutil.rmtree(preview.output, ignore_errors=True)
+            return  # an older run: the code changed in the meantime
+        old = self.last_good
+        self.preview_error = preview.error
+        if preview.ok:
+            self.last_good = preview
+            self.banner.hide()
+            self.statusBar().showMessage(f"Preview updated ({preview.seconds:.2f} s)", 4000)
+        else:
+            self.banner.setText(f"Your code could not run: {preview.error}\n"
+                                "The picture shows the last version that worked. Double-click the issue to open the code.")
+            self.banner.show()
+            self.statusBar().clearMessage()
+        if old is not None and old is not self.last_good and old.output:
+            shutil.rmtree(old.output, ignore_errors=True)
+        self._show_scene()
+        self._show_issues()
+
+    def _show_scene(self) -> None:
+        project = self.project
+        width = _int_or(project.window.width, 800)
+        height = _int_or(project.window.height, 600)
+        sprites = self.last_good.sprites if self.last_good else []
+        if self.last_good is not None:
+            # Link to the current analysis, so dragging uses today's code.
+            by_line = {(p.view_class, p.line): p for p in project.placements}
+            for sprite in sprites:
+                if sprite.placement is not None:
+                    sprite.placement = by_line.get((sprite.placement.view_class, sprite.placement.line))
+        variable = self.selection[1] if self.selection and self.selection[0] == "placement" else None
+        self.canvas.show_scene(width, height, parse_color(project.window.background), sprites, variable)
+
+    def _show_issues(self) -> None:
+        errors = self.issues.show_issues(self.project, self.preview_error)
+        self.issues_dock.setWindowTitle(f"Issues ({errors})" if errors else "Issues")
+
+    # ================================================================== selection
+
+    def select(self, key) -> None:
+        self.selection = key
+        if key and key[0] == "placement":
+            self.canvas.blockSignals(True)
+            self.canvas.select_variable(key[1])
+            self.canvas.blockSignals(False)
+        else:
+            self.canvas.blockSignals(True)
+            self.canvas.scene().clearSelection()
+            self.canvas.blockSignals(False)
+        self.properties.show_key(self.project, key)
+
+    def _canvas_selection(self, placement: Placement | None) -> None:
+        if placement is None:
+            if self.selection and self.selection[0] == "placement":
+                self.selection = None
+                self.hierarchy.select_key(None)
+                self.properties.show_key(self.project, None)
+            return
+        self.selection = placement_key(placement)
+        self.hierarchy.select_key(self.selection)
+        self.properties.show_key(self.project, self.selection)
+
+    # ================================================================== edits
+
+    def run_edit(self, operation, *args, **kwargs):
+        """Run a code writer operation on the current code; show problems instead of raising."""
+        if self.project is None:
+            return None
+        changes = cw.ChangeSet()
+        try:
+            result = operation(changes, self.project, *args, **kwargs)
+            changes.apply()
+        except cw.EditError as error:
+            self.show_message(str(error))
+            return None
+        except Exception as error:  # e.g. a syntax error in the file the edit needs
+            self.show_message(f"The designer could not change the code: {error}")
+            return None
+        self.reload_timer.stop()
+        self.reload()
+        return result if result is not None else True
+
+    def apply_geometry(self, placement: Placement | None, x: float, y: float, width: float, height: float) -> None:
+        if placement is None or self.project is None:
+            return
+        old_size = (_float_or(placement.width), _float_or(placement.height))
+        old_center = (_float_or(placement.center_x), _float_or(placement.center_y))
+
+        def edit(changes: cw.ChangeSet, project: Project) -> None:
+            if placement.resizable and (round(width), round(height)) != tuple(map(_round_or, old_size)):
+                cw.resize_subview(changes, project, placement, width, height)
+            if placement.movable and (round(x), round(y)) != tuple(map(_round_or, old_center)):
+                cw.move_subview(changes, project, placement, round(x), round(y))
+
+        if self.run_edit(edit) is None:
+            self._show_scene()  # put the sprite back where the code says it is
+
+    def add_game_object(self) -> None:
+        if self.project is None:
+            return
+        dialog = GameObjectDialog(self.project, self)
+        if not dialog.exec():
+            return
+        name, width, height = dialog.values()
+        x = _int_or(self.project.window.width, 800) // 2
+        y = _int_or(self.project.window.height, 600) // 2
+        if self.run_edit(cw.add_game_object, name, x=x, y=y, width=width, height=height):
+            variable = f"{naming.snake_case(name)}_view"
+            placement = next((p for p in self.project.placements if p.variable == variable), None)
+            self.select(placement_key(placement) if placement else model_key(name))
+            self.hierarchy.select_key(self.selection)
+
+    def remove_game_object(self, name: str) -> None:
+        answer = QMessageBox.question(
+            self, "Remove game object",
+            f"Remove {name} from the game? It disappears from {self.project.main_model} and {self.project.main_view}.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        files = self.run_edit(cw.remove_game_object, name)
+        if not isinstance(files, list):
+            return
+        existing = [f for f in files if f.exists()]
+        if existing:
+            names = ", ".join(f.name for f in existing)
+            answer = QMessageBox.question(self, "Delete files", f"Also delete {names}? Any code you wrote there is lost.")
+            if answer == QMessageBox.StandardButton.Yes:
+                for file in existing:
+                    file.unlink()
+        self.reload()
+
+    def add_binding(self) -> None:
+        if self.project is None:
+            return
+        dialog = BindingDialog(self.project, self)
+        if dialog.exec():
+            self.run_edit(cw.add_binding, *dialog.values())
+            self.events_dock.raise_()
+
+    def show_message(self, text: str) -> None:
+        QMessageBox.information(self, "Arcade Designer", text)
+
+    # ================================================================== code and running
+
+    def open_code(self, path: Path, line: int | None = None) -> None:
+        open_in_editor(Path(path), line)
+
+    def open_project_in_editor(self) -> None:
+        if self.project is not None:
+            target = self.project.main_file or self.folder
+            open_in_editor(Path(target))
+
+    def run_game(self) -> None:
+        if self.project is None or self.project.main_file is None:
+            return
+        self.output.clear()
+        self.output_dock.raise_()
+        process = QProcess(self)
+        process.setWorkingDirectory(str(self.folder))
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(
+            lambda: self.output.appendPlainText(bytes(process.readAllStandardOutput()).decode(errors="replace").rstrip()))
+        process.finished.connect(self._game_finished)
+        self.process = process
+        process.start(self.python or sys.executable, ["-u", self.project.main_file.name])
+        self._update_actions()
+
+    def _game_finished(self, code: int, _status) -> None:
+        self.output.appendPlainText(f"\n— the game stopped (exit code {code}) —")
+        self._update_actions()
+
+    def stop_game(self) -> None:
+        if self.process is not None:
+            self.process.kill()
+
+    def closeEvent(self, event) -> None:
+        self.stop_game()
+        shutil.rmtree(self._temp, ignore_errors=True)
+        super().closeEvent(event)
+
+
+def _int_or(text: str | None, default: int) -> int:
+    return int(text) if text and re.fullmatch(r"\d+", text.strip()) else default
+
+
+def _float_or(text: str | None) -> float | None:
+    try:
+        return float(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def _round_or(value: float | None) -> int | None:
+    return round(value) if value is not None else None
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv if argv is None else argv
+    app = QApplication(argv)
+    app.setApplicationName("Arcade Designer")
+    folder = Path(argv[1]) if len(argv) > 1 else None
+    window = MainWindow()
+    window.show()
+    if folder is not None:
+        window.open_folder(folder)
+    else:
+        QTimer.singleShot(0, window.choose_folder)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

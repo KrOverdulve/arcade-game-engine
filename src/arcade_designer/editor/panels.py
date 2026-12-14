@@ -1,0 +1,459 @@
+"""Side panels: hierarchy, properties, events and issues.
+
+Panels never change code themselves: they call ``editor.run_edit(operation, ...)``
+with an operation from :mod:`arcade_designer.codewriter`, and the editor reloads
+everything from the code afterwards.
+"""
+
+import re
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QFormLayout, QHBoxLayout, QHeaderView,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
+                               QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
+
+from .. import codewriter as cw
+from ..analyzer import ClassInfo, Placement, Project, Role, Severity
+from .dialogs import MethodDialog, PropertyDialog
+from .support import color_expression, parse_color
+
+if TYPE_CHECKING:
+    from .app import MainWindow
+
+# Selection keys, shared by the hierarchy, the canvas and the properties panel.
+WINDOW = ("window", None)
+
+
+def placement_key(placement: Placement) -> tuple[str, str]:
+    return ("placement", placement.variable or f"line {placement.line}")
+
+
+def model_key(class_name: str) -> tuple[str, str]:
+    return ("model", class_name)
+
+
+def model_class_of(project: Project, placement: Placement) -> ClassInfo | None:
+    view = project.classes.get(placement.view_class)
+    if view is None or "model" not in view.members:
+        return None
+    names = [n for n in re.findall(r"[A-Za-z_]\w*", view.members["model"].type) if n in project.classes]
+    return project.classes[names[0]] if len(names) == 1 else None
+
+
+# ====================================================================== hierarchy
+
+
+class HierarchyPanel(QTreeWidget):
+    selected = Signal(object)  # a selection key
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        self._keys: dict[tuple, QTreeWidgetItem] = {}
+        self._updating = False
+        self.itemSelectionChanged.connect(self._on_selection)
+
+    def show_project(self, project: Project) -> None:
+        self._updating = True
+        self.clear()
+        self._keys.clear()
+
+        window = self._add(None, f"Window  ({project.controller or 'no controller'})", WINDOW)
+        view = self._add(window, f"{project.main_view or 'no main view'}  (main view)", None)
+        for placement in project.placements:
+            label = f"{placement.variable or placement.view_class}  ({placement.view_class})"
+            item = self._add(view, label + ("" if placement.movable else "  \N{LOCK}"), placement_key(placement))
+            if placement.computed:
+                item.setToolTip(0, f"Created in a loop or if (line {placement.line}).")
+
+        models = self._add(None, "Model", None)
+        if project.main_model:
+            self._add_model(models, project, project.main_model, set())
+        for info in project.by_role(Role.MODEL):
+            if model_key(info.name) not in self._keys:
+                self._add(models, info.name, model_key(info.name))
+        self.expandAll()
+        self._updating = False
+
+    def _add_model(self, parent: QTreeWidgetItem, project: Project, name: str, seen: set[str]) -> None:
+        item = self._add(parent, name, model_key(name))
+        seen = seen | {name}
+        for member in project.classes[name].members.values():
+            for type_name in re.findall(r"[A-Za-z_]\w*", member.type):
+                if type_name in project.classes and type_name not in seen and \
+                        project.classes[type_name].role == Role.MODEL:
+                    self._add_model(item, project, type_name, seen)
+
+    def _add(self, parent: QTreeWidgetItem | None, text: str, key) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([text])
+        item.setData(0, Qt.ItemDataRole.UserRole, key)
+        if key is None:
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            font = QFont(item.font(0))
+            font.setBold(True)
+            item.setFont(0, font)
+        if parent is None:
+            self.addTopLevelItem(item)
+        else:
+            parent.addChild(item)
+        if key is not None:
+            self._keys.setdefault(key, item)
+        return item
+
+    def select_key(self, key) -> None:
+        self._updating = True
+        self.clearSelection()
+        if key in self._keys:
+            self._keys[key].setSelected(True)
+            self.scrollToItem(self._keys[key])
+        self._updating = False
+
+    def _on_selection(self) -> None:
+        if self._updating:
+            return
+        items = self.selectedItems()
+        self.selected.emit(items[0].data(0, Qt.ItemDataRole.UserRole) if items else None)
+
+
+# ====================================================================== properties
+
+
+class PropertiesPanel(QScrollArea):
+    def __init__(self, editor: "MainWindow"):
+        super().__init__()
+        self.editor = editor
+        self.setWidgetResizable(True)
+        self.show_nothing()
+
+    def _page(self) -> QVBoxLayout:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.setWidget(page)
+        return layout
+
+    def show_nothing(self) -> None:
+        layout = self._page()
+        label = QLabel("Select the window, a game object or a model class.")
+        label.setWordWrap(True)
+        layout.addWidget(label)
+
+    def show_key(self, project: Project, key) -> None:
+        if key == WINDOW:
+            self.show_window(project)
+        elif key and key[0] == "placement":
+            placement = next((p for p in project.placements if placement_key(p) == key), None)
+            self.show_placement(project, placement) if placement else self.show_nothing()
+        elif key and key[0] == "model" and key[1] in project.classes:
+            layout = self._page()
+            self._model_section(layout, project, project.classes[key[1]])
+        else:
+            self.show_nothing()
+
+    # ------------------------------------------------------------ window
+
+    def show_window(self, project: Project) -> None:
+        layout = self._page()
+        layout.addWidget(_title("Window"))
+        if project.controller is None:
+            layout.addWidget(QLabel("No controller (arcade.Window) found."))
+            return
+        window = project.window
+        form = QFormLayout()
+        layout.addLayout(form)
+
+        width = _number_box(window.width)
+        height = _number_box(window.height)
+        title = QLineEdit(_unquote(window.title) or "")
+        title.setEnabled(_unquote(window.title) is not None)
+        form.addRow("Width", width)
+        form.addRow("Height", height)
+        form.addRow("Title", title)
+        width.editingFinished.connect(lambda: self._set_window(width=width.value()) if str(width.value()) != window.width else None)
+        height.editingFinished.connect(lambda: self._set_window(height=height.value()) if str(height.value()) != window.height else None)
+        title.editingFinished.connect(lambda: self._set_window(title=title.text()) if title.text() != _unquote(window.title) else None)
+
+        color = parse_color(window.background)
+        swatch = QPushButton(window.background or "choose…")
+        if color:
+            swatch.setStyleSheet(f"background: {color.name()}; color: {'black' if color.lightness() > 128 else 'white'}")
+        swatch.clicked.connect(lambda: self._choose_background(color))
+        form.addRow("Background", swatch)
+
+        for name, value in window.options.items():
+            form.addRow(name, QLabel(value))
+        layout.addWidget(_open_button(self.editor, project.classes[project.controller].file, window.line))
+
+    def _set_window(self, **values) -> None:
+        self.editor.run_edit(cw.set_window, **values)
+
+    def _choose_background(self, current: QColor | None) -> None:
+        color = QColorDialog.getColor(current or QColor("white"), self, "Background colour")
+        if color.isValid():
+            self._set_window(background=color_expression(color))
+
+    # ------------------------------------------------------------ game object
+
+    def show_placement(self, project: Project, placement: Placement) -> None:
+        layout = self._page()
+        model = model_class_of(project, placement)
+        layout.addWidget(_title(model.name if model else placement.view_class))
+        view = project.classes.get(placement.view_class)
+        layout.addWidget(QLabel(f"View: {placement.view_class}" + (f"  ({view.file.name})" if view else "")))
+
+        form = QFormLayout()
+        layout.addLayout(form)
+        boxes = {}
+        for name, value in (("x (centre)", placement.center_x), ("y (centre)", placement.center_y),
+                            ("width", placement.width), ("height", placement.height)):
+            box = _number_box(value)
+            editable = placement.movable if name.startswith(("x", "y")) else placement.resizable
+            box.setEnabled(editable and _is_int(value))
+            if not editable:
+                box.setToolTip(f"Computed in code: {value}")
+            boxes[name] = box
+            form.addRow(name, box)
+
+        def changed() -> None:
+            x, y = boxes["x (centre)"].value(), boxes["y (centre)"].value()
+            w, h = boxes["width"].value(), boxes["height"].value()
+            self.editor.apply_geometry(placement, x, y, w, h)
+
+        for box in boxes.values():
+            box.editingFinished.connect(changed)
+        if not placement.movable:
+            note = QLabel(f"The position is computed in code (line {placement.line}). Change it there.")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        if project.main_view:
+            layout.addWidget(_open_button(self.editor, project.classes[project.main_view].file, placement.line,
+                                          "Show placement in code"))
+        if view:
+            layout.addWidget(_open_button(self.editor, view.file, view.methods["refresh"].line
+                                          if "refresh" in view.methods else view.line, "Open the view's refresh()"))
+        remove = QPushButton("Remove game object…")
+        remove.setEnabled(model is not None and not placement.computed)
+        remove.clicked.connect(lambda: self.editor.remove_game_object(model.name))
+        layout.addWidget(remove)
+
+        if model is not None and model.role == Role.MODEL:
+            layout.addSpacing(12)
+            self._model_section(layout, project, model)
+
+    # ------------------------------------------------------------ model
+
+    def _model_section(self, layout: QVBoxLayout, project: Project, info: ClassInfo) -> None:
+        layout.addWidget(_title(f"Model: {info.name}"))
+        layout.addWidget(QLabel(info.file.name))
+
+        table = QTableWidget(len(info.members), 3)
+        table.setHorizontalHeaderLabels(["Property", "Type", "Start value"])
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        for row, member in enumerate(info.members.values()):
+            for column, text in enumerate((member.name, member.type, info.init_assignments.get(member.name, ""))):
+                cell = QTableWidgetItem(text)
+                if column < 2 or member.name not in info.init_assignments:
+                    cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                table.setItem(row, column, cell)
+        table.setMinimumHeight(60 + 28 * min(len(info.members), 8))
+
+        def cell_changed(row: int, column: int) -> None:
+            if column != 2:
+                return
+            name = table.item(row, 0).text()
+            value = table.item(row, 2).text().strip()
+            if value and value != info.init_assignments.get(name):
+                self.editor.run_edit(cw.set_initial_value, info.name, name, value)
+
+        table.cellChanged.connect(cell_changed)
+        layout.addWidget(table)
+
+        buttons = QHBoxLayout()
+        add = QPushButton("Add property…")
+        add.clicked.connect(lambda: self._add_property(project, info.name))
+        remove = QPushButton("Remove")
+        remove.clicked.connect(lambda: self._remove_property(table, info.name))
+        buttons.addWidget(add)
+        buttons.addWidget(remove)
+        layout.addLayout(buttons)
+
+        layout.addWidget(QLabel("Methods"))
+        methods = QListWidget()
+        for method in info.methods.values():
+            if method.name == "__init__":
+                continue
+            returns = f" -> {method.returns}" if method.returns else ""
+            item = QListWidgetItem(f"{method.name}({', '.join(method.params)}){returns}")
+            item.setData(Qt.ItemDataRole.UserRole, method.line)
+            methods.addItem(item)
+        methods.setMaximumHeight(140)
+        methods.itemDoubleClicked.connect(
+            lambda item: self.editor.open_code(info.file, item.data(Qt.ItemDataRole.UserRole)))
+        layout.addWidget(methods)
+        add_method = QPushButton("Add method…")
+        add_method.clicked.connect(lambda: self._add_method(project, info.name))
+        layout.addWidget(add_method)
+        layout.addWidget(_open_button(self.editor, info.file, info.line))
+
+    def _add_property(self, project: Project, class_name: str) -> None:
+        dialog = PropertyDialog(project, class_name, self)
+        if dialog.exec():
+            self.editor.run_edit(cw.add_property, class_name, *dialog.values())
+
+    def _remove_property(self, table: QTableWidget, class_name: str) -> None:
+        rows = {index.row() for index in table.selectedIndexes()}
+        if len(rows) == 1:
+            self.editor.run_edit(cw.remove_property, class_name, table.item(rows.pop(), 0).text())
+
+    def _add_method(self, project: Project, class_name: str) -> None:
+        dialog = MethodDialog(project, class_name, self)
+        if dialog.exec():
+            name, params, returns = dialog.values()
+            self.editor.run_edit(cw.add_method, class_name, name, params, returns)
+
+
+# ====================================================================== events
+
+
+class EventsPanel(QWidget):
+    def __init__(self, editor: "MainWindow"):
+        super().__init__()
+        self.editor = editor
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Event", "Trigger", "Calls on the model"])
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.cellDoubleClicked.connect(self._open)
+        layout.addWidget(self.table)
+        buttons = QHBoxLayout()
+        add = QPushButton("Bind event…")
+        add.clicked.connect(editor.add_binding)
+        remove = QPushButton("Remove binding")
+        remove.clicked.connect(self._remove)
+        buttons.addWidget(add)
+        buttons.addWidget(remove)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+        self.rows: list[tuple[str, str | None, str | None, int, str]] = []  # handler, trigger, call, line, label
+
+    def show_project(self, project: Project) -> None:
+        self.rows = []
+        for handler in project.handlers.values():
+            if handler.name == "on_draw":
+                continue
+            for branch in handler.branches:
+                trigger = branch.key or branch.mouse_button
+                label = trigger or (branch.condition if branch.kind != "always" else "(always)")
+                if branch.kind == "else":
+                    label = "(any other)"
+                if branch.kind == "else":
+                    trigger = None
+                if branch.kind == "always" and not branch.model_calls:
+                    continue  # e.g. a refresh after the if-chain: nothing to show
+                for call in branch.model_calls or [None]:
+                    self.rows.append((handler.name, trigger, call, branch.line, label))
+        self.table.setRowCount(len(self.rows))
+        for row, (handler, _trigger, call, _line, label) in enumerate(self.rows):
+            for column, text in enumerate((handler, label, f"{call}()" if call else "-")):
+                self.table.setItem(row, column, QTableWidgetItem(text))
+        self._controller_file = project.classes[project.controller].file if project.controller else None
+
+    def _open(self, row: int, column: int) -> None:
+        if self._controller_file:
+            self.editor.open_code(self._controller_file, self.rows[row][3])
+
+    def _remove(self) -> None:
+        rows = {index.row() for index in self.table.selectedIndexes()}
+        if len(rows) != 1:
+            return
+        handler, trigger, call, _line, _label = self.rows[rows.pop()]
+        if call is None:
+            return
+        if handler == "on_update":
+            self.editor.run_edit(cw.remove_binding, handler, None, call)
+        elif trigger is not None:
+            self.editor.run_edit(cw.remove_binding, handler, trigger, call)
+        else:
+            self.editor.show_message("This part of the event handler was written by hand: change it in the code.")
+
+
+# ====================================================================== issues
+
+
+class IssuesPanel(QListWidget):
+    def __init__(self, editor: "MainWindow"):
+        super().__init__()
+        self.editor = editor
+        self.itemDoubleClicked.connect(self._open)
+
+    def show_issues(self, project: Project, preview_error=None) -> int:
+        self.clear()
+        entries = []
+        if preview_error is not None:
+            path = project.folder / preview_error.file if preview_error.file else None
+            entries.append(("error", f"Running the code: {preview_error}", path, preview_error.line))
+        for issue in project.issues:
+            path = issue.file if issue.file.is_file() else None
+            entries.append((issue.severity, f"{issue.file.name}:{issue.line}  {issue.message}", path, issue.line))
+        colors = {Severity.ERROR: "#b00020", Severity.WARNING: "#8a5a00", Severity.HINT: "#555", "error": "#b00020"}
+        for severity, text, path, line in entries:
+            item = QListWidgetItem(f"{str(severity).upper():8} {text}")
+            item.setForeground(QColor(colors.get(severity, "#000")))
+            item.setData(Qt.ItemDataRole.UserRole, (path, line))
+            self.addItem(item)
+        return sum(1 for e in entries if e[0] in (Severity.ERROR, "error"))
+
+    def _open(self, item: QListWidgetItem) -> None:
+        path, line = item.data(Qt.ItemDataRole.UserRole)
+        if path is not None:
+            self.editor.open_code(path, line)
+
+
+# ====================================================================== helpers
+
+
+def _title(text: str) -> QLabel:
+    label = QLabel(text)
+    font = label.font()
+    font.setPointSize(font.pointSize() + 3)
+    font.setBold(True)
+    label.setFont(font)
+    return label
+
+
+def _is_int(text: str | None) -> bool:
+    return text is not None and re.fullmatch(r"-?\d+(\.0*)?", text.strip()) is not None
+
+
+def _number_box(value: str | None) -> QSpinBox:
+    box = QSpinBox()
+    box.setRange(-10000, 10000)
+    box.setKeyboardTracking(False)
+    if value is not None and re.fullmatch(r"-?\d+(\.\d*)?", value.strip()):
+        box.setValue(round(float(value)))
+    else:
+        box.setEnabled(False)
+        box.setSpecialValueText(value or "?")
+        box.setMinimum(box.value())
+    return box
+
+
+def _unquote(text: str | None) -> str | None:
+    if text and len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return None
+
+
+def _open_button(editor: "MainWindow", path, line: int, text: str = "Open in PyCharm") -> QPushButton:
+    button = QPushButton(text)
+    button.clicked.connect(lambda: editor.open_code(path, line))
+    return button

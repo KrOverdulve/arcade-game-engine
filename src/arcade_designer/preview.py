@@ -94,7 +94,7 @@ def run_preview(
     model = project.classes[project.main_model]
     view = project.classes[project.main_view]
     command = [
-        python or sys.executable, "-I", str(WORKER), str(project.folder.resolve()), str(output),
+        python or sys.executable, "-I", "-B", str(WORKER), str(project.folder.resolve()), str(output),
         model.file.stem, model.name, view.file.stem, view.name,
     ]
     started = time.perf_counter()
