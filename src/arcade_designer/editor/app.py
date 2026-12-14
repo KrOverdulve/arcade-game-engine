@@ -24,8 +24,8 @@ from ..preview import Preview, run_preview
 from ..scaffold import CONFIG_FILE, adopt_project, init_project, is_initialized, read_config
 from .canvas import Canvas
 from .dialogs import BindingDialog, GameObjectDialog
-from .panels import (WINDOW, EventsPanel, HierarchyPanel, IssuesPanel, PropertiesPanel, model_key,
-                     placement_key)
+from .panels import (WINDOW, EventsPanel, HierarchyPanel, IssuesPanel, PropertiesPanel, ShapesPalette,
+                     model_key, placement_key)
 from .support import open_in_editor, parse_color
 
 RELOAD_DELAY_MS = 300
@@ -52,6 +52,7 @@ class MainWindow(QMainWindow):
         self.preview_error = None
         self.generation = 0
         self.selection = None
+        self.primitive_index: int | None = None  # the selected shape of the selected sprite
         self.process: QProcess | None = None
         self._signature: tuple = ()
         self._temp = Path(tempfile.mkdtemp(prefix="arcade_designer_"))
@@ -85,6 +86,7 @@ class MainWindow(QMainWindow):
         self.canvas = Canvas()
         self.canvas.selection_changed.connect(self._canvas_selection)
         self.canvas.edited.connect(self.apply_geometry, Qt.ConnectionType.QueuedConnection)
+        self.canvas.primitive_dropped.connect(self.drop_primitive, Qt.ConnectionType.QueuedConnection)
         layout.addWidget(self.banner)
         layout.addWidget(self.canvas)
         self.setCentralWidget(center)
@@ -98,6 +100,8 @@ class MainWindow(QMainWindow):
         self.output.setMaximumBlockCount(5000)
 
         self.hierarchy_dock = self._dock("Hierarchy", self.hierarchy, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.shapes = ShapesPalette(self)
+        self.shapes_dock = self._dock("Shapes", self.shapes, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.properties_dock = self._dock("Properties", self.properties, Qt.DockWidgetArea.RightDockWidgetArea)
         self.events_dock = self._dock("Events", self.events, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.issues_dock = self._dock("Issues", self.issues, Qt.DockWidgetArea.BottomDockWidgetArea)
@@ -290,6 +294,24 @@ class MainWindow(QMainWindow):
                     sprite.placement = by_line.get((sprite.placement.view_class, sprite.placement.line))
         variable = self.selection[1] if self.selection and self.selection[0] == "placement" else None
         self.canvas.show_scene(width, height, parse_color(project.window.background), sprites, variable)
+        self._show_primitive_outlines()
+
+    def _selected_placement(self) -> Placement | None:
+        if self.project is None or not self.selection or self.selection[0] != "placement":
+            return None
+        return next((p for p in self.project.placements if placement_key(p) == self.selection), None)
+
+    def _show_primitive_outlines(self) -> None:
+        placement = self._selected_placement()
+        if placement is None:
+            self.canvas.set_primitives(None, [])
+            return
+        view = self.project.classes.get(placement.view_class)
+        drawing = view.drawing if view else None
+        bounds = [p.bounds for p in drawing.primitives] if drawing else []
+        if self.primitive_index is not None and self.primitive_index >= len(bounds):
+            self.primitive_index = None
+        self.canvas.set_primitives(placement.variable, bounds, self.primitive_index)
 
     def _show_issues(self) -> None:
         errors = self.issues.show_issues(self.project, self.preview_error)
@@ -298,6 +320,8 @@ class MainWindow(QMainWindow):
     # ================================================================== selection
 
     def select(self, key) -> None:
+        if key != self.selection:
+            self.primitive_index = None
         self.selection = key
         if key and key[0] == "placement":
             self.canvas.blockSignals(True)
@@ -308,6 +332,15 @@ class MainWindow(QMainWindow):
             self.canvas.scene().clearSelection()
             self.canvas.blockSignals(False)
         self.properties.show_key(self.project, key)
+        self._show_primitive_outlines()
+
+    def select_primitive(self, index: int | None) -> None:
+        if index == self.primitive_index:
+            return
+        self.primitive_index = index
+        self._show_primitive_outlines()
+        # Rebuild the properties after the list's signal has finished.
+        QTimer.singleShot(0, lambda: self.properties.show_key(self.project, self.selection))
 
     def _canvas_selection(self, placement: Placement | None) -> None:
         if placement is None:
@@ -316,9 +349,12 @@ class MainWindow(QMainWindow):
                 self.hierarchy.select_key(None)
                 self.properties.show_key(self.project, None)
             return
+        if placement_key(placement) != self.selection:
+            self.primitive_index = None
         self.selection = placement_key(placement)
         self.hierarchy.select_key(self.selection)
         self.properties.show_key(self.project, self.selection)
+        self._show_primitive_outlines()
 
     # ================================================================== edits
 
@@ -395,6 +431,47 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self.run_edit(cw.add_binding, *dialog.values())
             self.events_dock.raise_()
+
+    # ------------------------------------------------------------ drawing
+
+    def drop_primitive(self, placement: Placement | None, kind: str, x: float, y: float) -> None:
+        """A shape dropped on a sprite at (x, y) in its image: draw a default-sized one there."""
+        if placement is None or self.project is None:
+            return
+        half = 20
+        defaults = {
+            "rectangle": dict(bounds=(x - half, y - half, x + half, y + half), fill="royalblue"),
+            "ellipse": dict(bounds=(x - half, y - half, x + half, y + half), fill="orange"),
+            "circle": dict(bounds=(x - half, y - half, x + half, y + half), fill="red"),
+            "line": dict(bounds=(x - half, y, x + half, y), fill="black", width=3),
+            "text": dict(bounds=(x, y, x, y), fill="black", text="Text"),
+        }
+        if kind not in defaults:
+            return
+        values = defaults[kind]
+        values["bounds"] = tuple(round(v) for v in values["bounds"])
+        view = self.project.classes.get(placement.view_class)
+        count = len(view.drawing.primitives) if view and view.drawing else 0
+        # Select the sprite and its new shape first: the reload after the edit shows both.
+        self.selection = placement_key(placement)
+        self.primitive_index = count
+        if not self.run_edit(cw.add_primitive, placement.view_class, kind, **values):
+            self.primitive_index = None
+
+    def add_primitive_to_selection(self, kind: str) -> None:
+        placement = self._selected_placement()
+        if placement is None:
+            self.show_message("Select a game object first, or drag the shape onto it.")
+            return
+        width = _float_or(placement.width) or 100
+        height = _float_or(placement.height) or 100
+        self.drop_primitive(placement, kind, width / 2, height / 2)
+
+    def remove_primitive(self, view_class: str, index: int) -> None:
+        if self.run_edit(cw.remove_primitive, view_class, index):
+            self.primitive_index = None
+            self.properties.show_key(self.project, self.selection)
+            self._show_primitive_outlines()
 
     def show_message(self, text: str) -> None:
         QMessageBox.information(self, "Arcade Designer", text)

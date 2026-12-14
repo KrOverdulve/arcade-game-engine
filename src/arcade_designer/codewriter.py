@@ -9,6 +9,7 @@ project again: the code is the source of truth.
 
 import keyword
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import libcst as cst
 
 from . import naming
 from .analyzer import ClassInfo, Placement, Project, Role
+from .drawing import EDITABLE, PRIMITIVES
 from .scaffold import render_template
 
 
@@ -30,6 +32,7 @@ class EditError(Exception):
 class ChangeSet:
     files: dict[Path, str] = field(default_factory=dict)
     created: set[Path] = field(default_factory=set)
+    copies: list[tuple[Path, Path]] = field(default_factory=list)  # (source, target), e.g. images into assets/
 
     def read(self, path: Path) -> str:
         if path in self.files:
@@ -45,10 +48,17 @@ class ChangeSet:
         self.files[path] = text
         self.created.add(path)
 
+    def copy(self, source: Path, target: Path) -> None:
+        self.copies.append((source, target))
+
     def apply(self) -> list[Path]:
         for path in self.created:
             if path.exists():
                 raise EditError(f"{path.name} already exists.")
+        for source, target in self.copies:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                shutil.copyfile(source, target)
         for path, text in self.files.items():
             path.write_text(text, encoding="utf-8")
         return list(self.files)
@@ -133,15 +143,23 @@ def _assign_target(module: cst.Module, statement: cst.CSTNode) -> tuple[str, cst
 
 def _ensure_import(module: cst.Module, from_module: str, name: str) -> cst.Module:
     last_import = -1
+    same_module = None
     for index, statement in enumerate(module.body):
         small = _small(statement)
         if isinstance(small, (cst.Import, cst.ImportFrom)):
             last_import = index
             if (isinstance(small, cst.ImportFrom) and small.module is not None
                     and _code(module, small.module) == from_module
-                    and not isinstance(small.names, cst.ImportStar)
-                    and any(alias.name.value == name for alias in small.names)):
-                return module
+                    and not isinstance(small.names, cst.ImportStar)):
+                if any(alias.name.value == name for alias in small.names):
+                    return module
+                same_module = (statement, small)
+    if same_module is not None:  # from PIL import Image, ImageDraw -> ..., ImageFont
+        statement, small = same_module
+        names = list(small.names)
+        names[-1] = names[-1].with_changes(comma=cst.Comma(whitespace_after=cst.SimpleWhitespace(" ")))
+        names.append(cst.ImportAlias(name=cst.Name(name)))
+        return module.deep_replace(statement, statement.with_changes(body=[small.with_changes(names=names)]))
     new_import = _statement(f"from {from_module} import {name}")
     body = list(module.body)
     body.insert(last_import + 1, new_import)
@@ -855,3 +873,256 @@ def _replace_or_drop(module: cst.Module, cls: cst.ClassDef, function: cst.Functi
         return module.deep_replace(function, _set_body(function, statements))
     body = [s for s in cls.body.body if s is not function]
     return module.deep_replace(cls, _set_body(cls, body))
+
+
+# ======================================================================= drawing
+
+
+FONT = "assets/DejaVuSans.ttf"
+KEEP = object()  # update_primitive: leave this option as it is
+
+
+def _subview_drawing(project: Project, view_class: str) -> ClassInfo:
+    info = _class(project, view_class, Role.SUBVIEW)
+    if info.drawing is None or not info.drawing.understood:
+        raise EditError(f"The designer does not recognise how {view_class}.refresh() draws: it needs "
+                        "image = Image.new(...), draw = ImageDraw.Draw(image) and self.texture = arcade.Texture(image).")
+    return info
+
+
+def _color_code(value: str) -> str:
+    from PIL import ImageColor
+
+    try:
+        ImageColor.getrgb(value)
+    except ValueError:
+        raise EditError(f"{value!r} is not a colour Pillow knows, such as \"red\" or \"#ff8800\".") from None
+    return '"' + value + '"'
+
+
+def _geometry(kind: str, bounds: tuple[float, float, float, float]) -> list[str]:
+    left, top, right, bottom = (float(v) for v in bounds)
+    if kind in ("rectangle", "ellipse"):
+        left, right = min(left, right), max(left, right)
+        top, bottom = min(top, bottom), max(top, bottom)
+    if kind in ("rectangle", "ellipse", "line"):
+        return [f"({_number(left)}, {_number(top)}, {_number(right)}, {_number(bottom)})"]
+    if kind == "circle":
+        radius = min(abs(right - left), abs(bottom - top)) / 2
+        return [f"({_number((left + right) / 2)}, {_number((top + bottom) / 2)})", _number(radius)]
+    if kind == "text":
+        return [f"({_number(left)}, {_number(top)})"]
+    raise EditError(f"The designer cannot draw a {kind}.")
+
+
+def _refresh_edit(changes: ChangeSet, info: ClassInfo, edit) -> None:
+    """Apply ``edit(module, refresh, statements, draw_indexes) -> statements`` to the subview's refresh()."""
+    variable = info.drawing.draw_variable
+
+    def class_edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        refresh = _find_method(cls, "refresh")
+        statements = list(refresh.body.body)
+        draw_indexes = []
+        for index, statement in enumerate(statements):
+            small = _small(statement)
+            if isinstance(small, cst.Expr) and isinstance(small.value, cst.Call):
+                owner, _, method = _code(module, small.value.func).rpartition(".")
+                if owner == variable and method in PRIMITIVES:
+                    draw_indexes.append(index)
+        return module.deep_replace(refresh, _set_body(refresh, edit(module, statements, draw_indexes)))
+
+    _edit_class(changes, info, class_edit)
+
+
+def add_primitive(
+    changes: ChangeSet,
+    project: Project,
+    view_class: str,
+    kind: str,
+    bounds: tuple[float, float, float, float],
+    *,
+    fill: str | None = "black",
+    outline: str | None = None,
+    width: int | None = None,
+    text: str = "Text",
+    font_size: int = 18,
+) -> None:
+    """Add a primitive at the end of the drawing (on top), in Pillow coordinates of the sprite's image."""
+    info = _subview_drawing(project, view_class)
+    if kind not in EDITABLE:
+        raise EditError(f"The designer cannot draw a {kind}.")
+    arguments = _geometry(kind, bounds)
+    if kind == "text":
+        arguments.append(cst.SimpleString(_quote(text)).value)
+    options = []
+    if fill:
+        options.append(f"fill={_color_code(fill)}")
+    if outline and kind not in ("line", "text"):
+        options.append(f"outline={_color_code(outline)}")
+    if width and kind != "text":
+        options.append(f"width={int(width)}")
+    if kind == "text":
+        options.append(f'font=ImageFont.truetype("{FONT}", {int(font_size)})')
+    code = f"{info.drawing.draw_variable}.{kind}({', '.join(arguments + options)})"
+
+    def edit(module, statements, draw_indexes):
+        # Just before "self.texture = ...": drawn last, so on top. The texture line keeps
+        # its blank line, which now separates the drawing from the texture.
+        texture_at = next(i for i, s in enumerate(statements)
+                          if (_assign_target(module, s) or ("",))[0] == "self.texture")
+        statements.insert(texture_at, _statement(code))
+        return statements
+
+    _refresh_edit(changes, info, edit)
+    if kind == "text":
+        _add_import(changes, info.file, "PIL", "ImageFont")
+
+
+def update_primitive(
+    changes: ChangeSet,
+    project: Project,
+    view_class: str,
+    index: int,
+    *,
+    bounds: tuple[float, float, float, float] | None = None,
+    fill=KEEP,
+    outline=KEEP,
+    width=KEEP,
+    text: str | None = None,
+) -> None:
+    """Change a primitive in place; options the designer does not know about are kept."""
+    info = _subview_drawing(project, view_class)
+    primitive = _primitive(info, index)
+    if bounds is not None and not primitive.editable:
+        raise EditError(f"The position of this {primitive.kind} is computed in code (line {primitive.line}).")
+
+    def edit(module, statements, draw_indexes):
+        statement = statements[draw_indexes[index]]
+        small = _small(statement)
+        call: cst.Call = small.value
+        args = list(call.args)
+        positional = [i for i, a in enumerate(args) if a.keyword is None]
+        if bounds is not None:
+            for position, code in enumerate(_geometry(primitive.kind, bounds)):
+                args[positional[position]] = args[positional[position]].with_changes(value=cst.parse_expression(code))
+        if text is not None and primitive.kind == "text" and len(positional) > 1:
+            args[positional[1]] = args[positional[1]].with_changes(value=cst.parse_expression(_quote(text)))
+        for name, value in (("fill", fill), ("outline", outline), ("width", width)):
+            if value is KEEP:
+                continue
+            code = None if value in (None, "") else (_color_code(value) if name != "width" else str(int(value)))
+            args = _set_keyword(args, name, code)
+        new_call = call.with_changes(args=_fix_commas(args))
+        statements[draw_indexes[index]] = statement.with_changes(body=[small.with_changes(value=new_call)])
+        return statements
+
+    _refresh_edit(changes, info, edit)
+
+
+def remove_primitive(changes: ChangeSet, project: Project, view_class: str, index: int) -> None:
+    info = _subview_drawing(project, view_class)
+    _primitive(info, index)
+
+    def edit(module, statements, draw_indexes):
+        removed = statements.pop(draw_indexes[index])
+        if removed.leading_lines and draw_indexes[index] < len(statements):
+            following = statements[draw_indexes[index]]
+            if not following.leading_lines:
+                statements[draw_indexes[index]] = following.with_changes(leading_lines=removed.leading_lines)
+        return statements
+
+    _refresh_edit(changes, info, edit)
+
+
+def _primitive(info: ClassInfo, index: int):
+    primitives = info.drawing.primitives
+    if not 0 <= index < len(primitives):
+        raise EditError(f"{info.name} has no primitive number {index + 1}.")
+    return primitives[index]
+
+
+def _set_keyword(args: list[cst.Arg], name: str, code: str | None) -> list[cst.Arg]:
+    no_space = cst.AssignEqual(cst.SimpleWhitespace(""), cst.SimpleWhitespace(""))
+    for position, arg in enumerate(args):
+        if arg.keyword is not None and arg.keyword.value == name:
+            if code is None:
+                return args[:position] + args[position + 1:]
+            args[position] = arg.with_changes(value=cst.parse_expression(code))
+            return args
+    if code is not None:
+        args.append(cst.Arg(cst.parse_expression(code), keyword=cst.Name(name), equal=no_space))
+    return args
+
+
+def set_image(changes: ChangeSet, project: Project, view_class: str, source: Path) -> str:
+    """Let the sprite start from a picture: copy it into assets/ and open it in refresh().
+
+    Primitives are still drawn on top of the picture. Returns the path used in the code.
+    """
+    info = _subview_drawing(project, view_class)
+    source = Path(source)
+    if not source.is_file():
+        raise EditError(f"{source} is not a file.")
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(source):
+            pass
+    except (UnidentifiedImageError, OSError):
+        raise EditError(f"{source.name} is not a picture Pillow can open.") from None
+
+    assets = project.folder / "assets"
+    target = assets / source.name
+    counter = 2
+    while target.exists() and target.read_bytes() != source.read_bytes():
+        target = assets / f"{source.stem}_{counter}{source.suffix}"
+        counter += 1
+    if target.resolve() != source.resolve():
+        changes.copy(source, target)
+    relative = f"assets/{target.name}"
+
+    def edit(module, statements, draw_indexes):
+        index, assign = _image_statement(module, statements)
+        size = _image_size(module, assign.value)
+        code = f'Image.open({_quote(relative)}).convert("RGBA").resize({size})'
+        statements[index] = statements[index].with_changes(
+            body=[assign.with_changes(value=cst.parse_expression(code))])
+        return statements
+
+    _refresh_edit(changes, info, edit)
+    return relative
+
+
+def clear_image(changes: ChangeSet, project: Project, view_class: str) -> None:
+    """Start from an empty, transparent image again (the picture stays in assets/)."""
+    info = _subview_drawing(project, view_class)
+
+    def edit(module, statements, draw_indexes):
+        index, assign = _image_statement(module, statements)
+        size = _image_size(module, assign.value)
+        code = f'Image.new("RGBA", {size}, (255, 255, 255, 0))'
+        statements[index] = statements[index].with_changes(
+            body=[assign.with_changes(value=cst.parse_expression(code))])
+        return statements
+
+    _refresh_edit(changes, info, edit)
+
+
+def _image_statement(module: cst.Module, statements: list) -> tuple[int, cst.Assign]:
+    for index, statement in enumerate(statements):
+        found = _assign_target(module, statement)
+        if found and _code(module, found[1].value).startswith(("Image.new(", "Image.open(")):
+            return index, found[1]
+    raise EditError("refresh() does not create its image with Image.new(...) or Image.open(...).")
+
+
+def _image_size(module: cst.Module, value: cst.BaseExpression) -> str:
+    """The size expression: Image.new(mode, SIZE, ...) or Image.open(...)....resize(SIZE)."""
+    if isinstance(value, cst.Call) and _code(module, value.func) == "Image.new" and len(value.args) >= 2:
+        return _code(module, value.args[1].value)
+    node = value
+    while isinstance(node, cst.Call) and isinstance(node.func, cst.Attribute):
+        if node.func.attr.value == "resize" and node.args:
+            return _code(module, node.args[0].value)
+        node = node.func.value
+    raise EditError("The designer cannot tell the size of the sprite's image.")

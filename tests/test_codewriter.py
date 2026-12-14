@@ -367,3 +367,88 @@ def test_mouse_drag_with_and_without_button(game):
 def test_position_only_for_mouse_events(game):
     with pytest.raises(cw.EditError, match="Only mouse events"):
         edit(game, cw.add_binding, "on_key_press", "UP", "up", pass_position=True)
+
+
+# ---------------------------------------------------------------- drawing
+
+
+def test_primitives_in_course_style(game):
+    edit(game, cw.add_game_object, "Ship", x=100, y=100, width=80, height=60)
+    edit(game, cw.add_primitive, "ShipView", "rectangle", (10, 20, 70, 50), fill="red", outline="black", width=2)
+    edit(game, cw.add_primitive, "ShipView", "circle", (30, 0, 50, 20), fill="#ffcc00")
+    edit(game, cw.add_primitive, "ShipView", "text", (12, 25, 12, 25), fill="white", text='Go "now"')
+
+    text = (game / "shipview.py").read_text()
+    assert text.startswith("import arcade\nfrom PIL import Image, ImageDraw, ImageFont\n")
+    assert (
+        '        image = Image.new("RGBA", (self.sprite_width, self.sprite_height), (255, 255, 255, 0))\n'
+        "        draw = ImageDraw.Draw(image)\n"
+        '        draw.rectangle((10, 20, 70, 50), fill="red", outline="black", width=2)\n'
+        '        draw.circle((40, 10), 10, fill="#ffcc00")\n'
+        '        draw.text((12, 25), "Go \\"now\\"", fill="white", font=ImageFont.truetype("assets/DejaVuSans.ttf", 18))\n'
+        "\n"
+        "        self.texture = arcade.Texture(image)\n"
+    ) in text
+
+    drawing = analyze(game).classes["ShipView"].drawing
+    assert [p.kind for p in drawing.primitives] == ["rectangle", "circle", "text"]
+    rectangle, circle, label = drawing.primitives
+    assert rectangle.bounds == (10, 20, 70, 50) and rectangle.color("fill") == "red" and rectangle.width == 2
+    assert circle.bounds == (30, 0, 50, 20) and circle.editable
+    assert label.text == 'Go "now"'
+
+
+def test_update_and_remove_primitives(game):
+    edit(game, cw.add_game_object, "Ship", x=100, y=100)
+    edit(game, cw.add_primitive, "ShipView", "ellipse", (50, 50, 10, 10), fill="blue")  # corners swapped
+    assert "draw.ellipse((10, 10, 50, 50)" in (game / "shipview.py").read_text()
+
+    edit(game, cw.update_primitive, "ShipView", 0, bounds=(0, 0, 20, 30), outline="green", width=3)
+    edit(game, cw.update_primitive, "ShipView", 0, fill=None)
+    assert 'draw.ellipse((0, 0, 20, 30), outline="green", width=3)' in (game / "shipview.py").read_text()
+
+    with pytest.raises(cw.EditError, match="not a colour"):
+        edit(game, cw.update_primitive, "ShipView", 0, fill="bluish")
+    edit(game, cw.remove_primitive, "ShipView", 0)
+    assert analyze(game).classes["ShipView"].drawing.primitives == []
+    assert "draw = ImageDraw.Draw(image)\n\n        self.texture" in (game / "shipview.py").read_text()
+
+
+def test_computed_primitives_are_locked(teller):
+    with pytest.raises(cw.EditError, match="computed in code"):
+        edit(teller, cw.update_primitive, "CirkelView", 0, bounds=(0, 0, 10, 10))
+    edit(teller, cw.update_primitive, "CirkelView", 0, fill="green")  # the colour is a plain value
+    assert 'fill="green"' in (teller / "cirkelview.py").read_text()
+
+
+def test_image_is_copied_and_drawn_under_primitives(game, tmp_path):
+    from PIL import Image
+
+    picture = tmp_path / "rocket.png"
+    Image.new("RGBA", (32, 32), (255, 0, 0, 255)).save(picture)
+    edit(game, cw.add_game_object, "Ship", x=100, y=100, width=64, height=64)
+    edit(game, cw.add_primitive, "ShipView", "line", (0, 0, 64, 64), fill="white", width=2)
+    assert edit(game, cw.set_image, "ShipView", picture) == "assets/rocket.png"
+
+    assert (game / "assets" / "rocket.png").read_bytes() == picture.read_bytes()
+    text = (game / "shipview.py").read_text()
+    assert ('image = Image.open("assets/rocket.png").convert("RGBA").resize((self.sprite_width, self.sprite_height))'
+            in text)
+    project = analyze(game)
+    assert project.classes["ShipView"].drawing.image_file == "assets/rocket.png"
+
+    preview = run_preview(project, tmp_path / "out")
+    assert preview.ok, preview.error
+    image = Image.open(preview.sprites[0].image)
+    assert image.size == (64, 64) and image.getpixel((5, 60))[:3] == (255, 0, 0)  # the picture, scaled
+
+    edit(game, cw.clear_image, "ShipView")
+    assert 'image = Image.new("RGBA", (self.sprite_width, self.sprite_height), (255, 255, 255, 0))' in \
+        (game / "shipview.py").read_text()
+
+
+def test_image_must_be_a_picture(game, tmp_path):
+    edit(game, cw.add_game_object, "Ship", x=0, y=0)
+    (tmp_path / "notes.txt").write_text("hello")
+    with pytest.raises(cw.EditError, match="not a picture"):
+        edit(game, cw.set_image, "ShipView", tmp_path / "notes.txt")

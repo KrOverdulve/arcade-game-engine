@@ -23,6 +23,8 @@ from pathlib import Path
 import libcst as cst
 from libcst.metadata import MetadataWrapper, PositionProvider
 
+from .drawing import Drawing, read_drawing
+
 WINDOW_BASES = {"arcade.Window", "Window"}
 SPRITE_BASES = {"arcade.Sprite", "Sprite"}
 VIEW_LIBRARIES = {"arcade", "PIL", "pyglet"}
@@ -87,6 +89,7 @@ class ClassInfo:
     init_assignments: dict[str, str]
     role: Role = Role.OTHER
     node: cst.ClassDef = field(repr=False, default=None)
+    drawing: Drawing | None = None  # subviews only: what refresh() draws
 
 
 @dataclass
@@ -242,6 +245,12 @@ def analyze(folder: Path) -> Project:
                 project.main_file = path
 
     _assign_roles(project, sources)
+    for info in project.by_role(Role.SUBVIEW):
+        refresh = next((s for s in info.node.body.body
+                        if isinstance(s, cst.FunctionDef) and s.name.value == "refresh"), None)
+        if refresh is not None:
+            source = sources[info.file.name]
+            info.drawing = read_drawing(refresh, source.code, source.line)
     _read_controller(project, sources)
     _read_main_view(project, sources)
     _check_rules(project, sources)

@@ -207,3 +207,30 @@ def test_hierarchy_and_properties(qapp, tmp_path):
     table.item(0, 2).setText("5")  # editing the start value writes the code
     assert "self.lives = 5" in (tmp_path / "player.py").read_text()
     window.close()
+
+
+def test_drop_shape_on_sprite_and_edit_it(qapp, tmp_path):
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Ship", x=400, y=300, width=100, height=80)
+    wait_for_preview(window)
+    [item] = sprite_items(window)
+
+    # What the canvas reports when a rectangle is dropped at (30, 40) in the ship's image.
+    window.drop_primitive(item.placement, "rectangle", 30, 40)
+    wait_for_preview(window)
+    assert 'draw.rectangle((10, 20, 50, 60), fill="royalblue")' in (tmp_path / "shipview.py").read_text()
+    assert window.selection == ("placement", "ship_view") and window.primitive_index == 0
+    [item] = sprite_items(window)
+    assert item.primitive_bounds == [(10, 20, 50, 60)] and item.highlighted == 0
+    assert item.to_image(item.mapFromScene(item.mapToScene(30, 40))) == (30, 40)
+
+    # The picture really contains the rectangle now.
+    from PIL import Image
+    assert Image.open(item.sprite.image).getpixel((30, 40))[:3] == (65, 105, 225)
+
+    window.add_primitive_to_selection("text")
+    assert window.project.classes["ShipView"].drawing.primitives[1].bounds == (50, 40, 50, 40)
+    window.remove_primitive("ShipView", 0)
+    assert [p.kind for p in window.project.classes["ShipView"].drawing.primitives] == ["text"]
+    window.close()

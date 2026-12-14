@@ -52,6 +52,34 @@ def color_expression(color: QColor) -> str:
     return str(rgba)
 
 
+@cache
+def _pil_names() -> dict[tuple[int, int, int], str]:
+    from PIL import ImageColor
+
+    names: dict[tuple[int, int, int], str] = {}
+    for name in sorted(ImageColor.colormap, key=lambda n: (len(n), n)):  # prefer short names: "red"
+        rgb = ImageColor.getrgb(name)[:3]
+        names.setdefault(rgb, name)
+    return names
+
+
+def pil_color(color: QColor) -> str:
+    """A Pillow colour string: a name when one matches exactly ("red"), else "#rrggbb"."""
+    rgb = (color.red(), color.green(), color.blue())
+    return _pil_names().get(rgb, color.name())
+
+
+def parse_pil_color(value: str | None) -> QColor | None:
+    if not value:
+        return None
+    from PIL import ImageColor
+
+    try:
+        return QColor(*ImageColor.getrgb(value)[:3])
+    except ValueError:
+        return None
+
+
 # ---------------------------------------------------------------- keys
 
 

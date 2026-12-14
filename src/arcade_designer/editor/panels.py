@@ -10,15 +10,17 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QFormLayout, QHBoxLayout, QHeaderView,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
-                               QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QFileDialog, QFormLayout, QHBoxLayout,
+                               QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+                               QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import codewriter as cw
 from ..analyzer import ClassInfo, Placement, Project, Role, Severity
+from ..drawing import EDITABLE, Primitive
+from .canvas import primitive_mime
 from .dialogs import MethodDialog, PropertyDialog
-from .support import color_expression, parse_color
+from .support import color_expression, parse_color, parse_pil_color, pil_color
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -239,9 +241,153 @@ class PropertiesPanel(QScrollArea):
         remove.clicked.connect(lambda: self.editor.remove_game_object(model.name))
         layout.addWidget(remove)
 
+        if view is not None:
+            layout.addSpacing(12)
+            self._drawing_section(layout, project, view.name)
         if model is not None and model.role == Role.MODEL:
             layout.addSpacing(12)
             self._model_section(layout, project, model)
+
+    # ------------------------------------------------------------ drawing
+
+    def _drawing_section(self, layout: QVBoxLayout, project: Project, view_class: str) -> None:
+        layout.addWidget(_title("Drawing"))
+        drawing = project.classes[view_class].drawing
+        if drawing is None or not drawing.understood:
+            note = QLabel(f"The designer does not recognise how {view_class}.refresh() draws. It needs "
+                          "image = Image.new(...) or Image.open(...), draw = ImageDraw.Draw(image) and "
+                          "self.texture = arcade.Texture(image).")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            return
+
+        picture = QHBoxLayout()
+        picture.addWidget(QLabel(f"Picture: {drawing.image_file}" if drawing.image_file else "Picture: none"), 1)
+        choose = QPushButton("Choose…")
+        choose.clicked.connect(lambda: self._choose_picture(view_class))
+        clear = QPushButton("Remove")
+        clear.setEnabled(drawing.image_file is not None)
+        clear.clicked.connect(lambda: self.editor.run_edit(cw.clear_image, view_class))
+        picture.addWidget(choose)
+        picture.addWidget(clear)
+        layout.addLayout(picture)
+
+        hint = QLabel("Drag a shape from the Shapes panel onto the sprite. Coordinates are pixels in the "
+                      "sprite's image, from its top-left corner (Pillow).")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #555")
+        layout.addWidget(hint)
+
+        shapes = QListWidget()
+        for primitive in drawing.primitives:
+            text = f"{primitive.index + 1}. {primitive.kind}"
+            if primitive.text is not None:
+                text += f' "{primitive.text}"'
+            if primitive.color("fill"):
+                text += f"  fill {primitive.color('fill')}"
+            if not primitive.editable:
+                text += "  \N{LOCK} computed"
+            item = QListWidgetItem(text)
+            item.setToolTip(f"line {primitive.line}")
+            shapes.addItem(item)
+        shapes.setMaximumHeight(24 * min(max(len(drawing.primitives), 1), 6) + 8)
+        selected = self.editor.primitive_index
+        if selected is not None and selected < len(drawing.primitives):
+            shapes.setCurrentRow(selected)
+        shapes.currentRowChanged.connect(lambda row: self.editor.select_primitive(row if row >= 0 else None))
+        shapes.itemDoubleClicked.connect(lambda item: self.editor.open_code(
+            project.classes[view_class].file, drawing.primitives[shapes.row(item)].line))
+        layout.addWidget(shapes)
+
+        if selected is not None and selected < len(drawing.primitives):
+            self._primitive_editor(layout, view_class, drawing.primitives[selected])
+
+    def _primitive_editor(self, layout: QVBoxLayout, view_class: str, primitive: Primitive) -> None:
+        form = QFormLayout()
+        layout.addLayout(form)
+        index = primitive.index
+
+        def update(**values) -> None:
+            self.editor.run_edit(cw.update_primitive, view_class, index, **values)
+
+        bounds = primitive.bounds
+        if bounds is not None and primitive.kind in EDITABLE:
+            names = ("x", "y") if primitive.kind == "text" else ("left", "top", "right", "bottom")
+            boxes = []
+            for name, value in zip(names, bounds):
+                box = _number_box(str(round(value)))
+                boxes.append(box)
+                form.addRow(name, box)
+
+            def changed() -> None:
+                values = [b.value() for b in boxes]
+                new = (values[0], values[1], values[0], values[1]) if len(values) == 2 else tuple(values)
+                if tuple(round(v) for v in new) != tuple(round(v) for v in bounds):
+                    update(bounds=new)
+
+            for box in boxes:
+                box.editingFinished.connect(changed)
+        else:
+            form.addRow(QLabel(f"The position is computed in code (line {primitive.line})."))
+
+        if primitive.kind == "text":
+            text = QLineEdit(primitive.text or "")
+            text.setEnabled(primitive.text is not None)
+            text.editingFinished.connect(lambda: update(text=text.text()) if text.text() != primitive.text else None)
+            form.addRow("text", text)
+
+        options = ["fill"] + ([] if primitive.kind in ("line", "text") else ["outline"])
+        for name in options:
+            form.addRow(name, self._color_row(primitive, name, update))
+        if primitive.kind != "text":
+            width = QSpinBox()
+            width.setRange(0, 100)
+            width.setSpecialValueText("default")
+            width.setValue(primitive.width or 0)
+            width.setKeyboardTracking(False)
+            width.setEnabled("width" not in primitive.options or primitive.width is not None)
+            width.editingFinished.connect(
+                lambda: update(width=width.value() or None) if (width.value() or None) != primitive.width else None)
+            form.addRow("line width", width)
+
+        remove = QPushButton(f"Remove this {primitive.kind}")
+        remove.clicked.connect(lambda: self.editor.remove_primitive(view_class, index))
+        layout.addWidget(remove)
+
+    def _color_row(self, primitive: Primitive, name: str, update) -> QWidget:
+        row = QWidget()
+        box = QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        value = primitive.color(name)
+        computed = name in primitive.options and value is None
+        color = parse_pil_color(value)
+        button = QPushButton(value or ("computed" if computed else "none"))
+        button.setEnabled(not computed)
+        if color is not None:
+            button.setStyleSheet(f"background: {color.name()}; color: {'black' if color.lightness() > 128 else 'white'}")
+
+        def choose() -> None:
+            chosen = QColorDialog.getColor(color or QColor("black"), self, name.capitalize())
+            if chosen.isValid():
+                update(**{name: pil_color(chosen)})
+
+        button.clicked.connect(choose)
+        clear = QPushButton("×")
+        clear.setFixedWidth(28)
+        clear.setToolTip(f"No {name}")
+        clear.setEnabled(value is not None)
+        clear.clicked.connect(lambda: update(**{name: None}))
+        box.addWidget(button, 1)
+        box.addWidget(clear)
+        return row
+
+    def _choose_picture(self, view_class: str) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "",
+                                              "Pictures (*.png *.jpg *.jpeg *.gif *.bmp *.webp)")
+        if path:
+            from pathlib import Path
+
+            self.editor.run_edit(cw.set_image, view_class, Path(path))
 
     # ------------------------------------------------------------ model
 
@@ -457,3 +603,30 @@ def _open_button(editor: "MainWindow", path, line: int, text: str = "Open in PyC
     button = QPushButton(text)
     button.clicked.connect(lambda: editor.open_code(path, line))
     return button
+
+
+# ====================================================================== shapes palette
+
+
+SHAPES = [("Rectangle", "rectangle"), ("Ellipse", "ellipse"), ("Circle", "circle"), ("Line", "line"),
+          ("Text", "text")]
+
+
+class ShapesPalette(QListWidget):
+    """Shapes to drag onto a sprite; double-click adds one to the selected sprite."""
+
+    def __init__(self, editor: "MainWindow"):
+        super().__init__()
+        self.editor = editor
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        for label, kind in SHAPES:
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, kind)
+            item.setToolTip(f"Drag onto a sprite to draw a {kind} with ImageDraw.{kind}()")
+            self.addItem(item)
+        self.itemDoubleClicked.connect(lambda item: editor.add_primitive_to_selection(
+            item.data(Qt.ItemDataRole.UserRole)))
+
+    def mimeData(self, items):
+        return primitive_mime(items[0].data(Qt.ItemDataRole.UserRole))

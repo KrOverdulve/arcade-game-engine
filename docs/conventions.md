@@ -107,6 +107,30 @@ def on_update(self, delta_time: float):
         self.my_view.refresh()
 ```
 
+## Drawing
+
+A subview draws itself in `refresh()` with Pillow, as in the course. The designer recognises:
+
+```python
+def refresh(self):
+    image = Image.new("RGBA", (self.sprite_width, self.sprite_height), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((40, 30, 80, 130), fill="silver")
+    draw.circle((40, 10), 10, fill="red")
+    draw.text((45, 80), "GO", fill="black", font=ImageFont.truetype("assets/DejaVuSans.ttf", 18))
+
+    self.texture = arcade.Texture(image)
+```
+
+* Coordinates are Pillow's: pixels in the sprite's image, from its top-left corner.
+* New shapes go just before `self.texture = ...`, so they are drawn on top.
+* Shapes with plain numbers can be edited; shapes that depend on the model
+  (`draw.circle(..., self.model.teller * 2, ...)`) or are drawn in a loop are shown but
+  left to the code. Their colours can still be changed when they are plain strings.
+* A picture is copied into `assets/` and replaces `Image.new(...)`:
+  `image = Image.open("assets/rocket.png").convert("RGBA").resize((self.sprite_width, self.sprite_height))`.
+  Shapes are drawn on top of it.
+
 ## Generated files
 
 The templates are in `src/arcade_designer/templates/`:

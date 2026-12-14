@@ -3,7 +3,8 @@
 A visual designer for Python Arcade games that reads and writes readable MVC code,
 following the Arcade method of the course. See [docs/conventions.md](docs/conventions.md).
 
-Status: phases 1–4: starter code, code analyzer, previewer, code writer and the visual editor.
+Status: phases 1–6: starter code, code analyzer, previewer, code writer, the visual editor with
+events, drawing primitives and pictures.
 
 ## Setup
 
@@ -22,8 +23,8 @@ arcade-designer-gui            # asks for a folder
 arcade-designer-gui mygame     # opens a folder; offers to generate the starter code the first time
 ```
 
-Drag game objects on the canvas, edit model properties and bind keys, mouse buttons and
-`on_update` in the panels: every change is written into the code at once. Edit the code in
+Drag game objects on the canvas, drag shapes (rectangle, ellipse, circle, line, text) onto them,
+choose pictures, edit model properties and bind keys, mouse events and `on_update` in the panels: every change is written into the code at once. Edit the code in
 PyCharm at the same time: the designer reloads when a `.py` file changes. Sprites whose
 position is computed in code are shown with a lock and cannot be dragged. To preview and run
 with another Python (e.g. the PyCharm project's virtual environment), add
