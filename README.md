@@ -1,10 +1,12 @@
 # Arcade Designer
 
 A visual designer for Python Arcade games that reads and writes readable MVC code,
-following the Arcade method of the course. See [docs/conventions.md](docs/conventions.md).
+following the Arcade method of the course.
 
-Status: phases 1–6: starter code, code analyzer, previewer, code writer, the visual editor with
-events, drawing primitives and pictures.
+* [docs/student-guide.md](docs/student-guide.md): how students use it
+* [docs/conventions.md](docs/conventions.md): the code it reads and writes
+
+Status: all planned phases (0–7) are done. Nesting views inside views is deliberately not supported yet.
 
 ## Setup
 
@@ -41,3 +43,37 @@ arcade-designer preview mygame
 `init` writes the starter code once (it refuses to run again in the same folder and never
 overwrites files). `inspect` shows what the designer recognises in the code and which
 course rules are broken; it exits with code 1 when there are errors.
+
+## Distributing to students
+
+Build a wheel and give it to the students (or publish it on a package index):
+
+```sh
+.venv/bin/pip wheel --no-deps -w dist .
+```
+
+Students install it into their PyCharm project next to arcade, so the designer previews
+and runs their game with their own interpreter:
+
+```sh
+pip install arcade==4.0.0.dev7 dist/arcade_designer-0.1.0-py3-none-any.whl
+arcade-designer pycharm-tool --install    # adds Tools > External Tools > Open in Arcade Designer
+```
+
+`arcade-designer pycharm-tool` without `--install` prints the tool definition instead, for
+adding it by hand under Settings > Tools > External Tools.
+
+## Architecture
+
+| Module | Role |
+|--------|------|
+| `analyzer.py` | reads the code (libcst): roles, placements, window, events, rule checks |
+| `drawing.py` | reads what each subview draws in `refresh()` |
+| `preview.py`, `preview_worker.py` | runs model and main view in a separate process, returns sprites as PNGs |
+| `codewriter.py` | small, targeted edits; all edits of one operation are written together or not at all |
+| `scaffold.py`, `templates/` | starter code and new game objects |
+| `editor/` | the PySide6 editor: canvas, panels, dialogs |
+| `pycharm.py` | the PyCharm External Tool |
+
+The code in the project folder is always the source of truth: the editor never keeps a
+model of its own, it analyses and previews the files again after every change.

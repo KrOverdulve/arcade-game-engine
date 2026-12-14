@@ -1,0 +1,147 @@
+# Arcade Designer: student guide
+
+The Arcade Designer helps you build a game with the Arcade method: Model, View and
+Controller. You place game objects, draw them, give them properties and connect keys and
+the mouse to them, and the designer writes the Python code for you, the way you learned it
+in the course. **The code is the real thing.** You can change it in PyCharm whenever you
+want; the designer reads your code again every time you save.
+
+## 1. Install
+
+In your PyCharm project, open the **Terminal** and run:
+
+```sh
+pip install arcade==4.0.0.dev7
+pip install arcade-designer
+```
+
+(Your teacher may give you a file such as `arcade_designer-0.1.0-py3-none-any.whl`
+instead; then run `pip install` with that file name.)
+
+To get the designer in PyCharm's **Tools** menu, run once:
+
+```sh
+arcade-designer pycharm-tool --install
+```
+
+and restart PyCharm. From then on: **Tools > External Tools > Open in Arcade Designer**.
+You can also start it from the terminal with `arcade-designer-gui .`
+
+## 2. Start a new game
+
+Open the designer on an empty folder (or an empty PyCharm project). It asks whether it
+may generate the starter code. Say yes and you get:
+
+| File | Class | What it is |
+|------|-------|------------|
+| `gamemodel.py` | `GameModel` | the model: all game objects and rules |
+| `gameview.py` | `GameView` | the main view: draws all sprites |
+| `gamecontroller.py` | `GameController` | the window: reacts to keys and the mouse; run this file |
+| `assets/` | | pictures and the font `DejaVuSans.ttf` |
+
+The designer only asks this once per folder (it remembers it in `.arcade_designer.json`).
+A folder that already has code is opened as it is.
+
+## 3. The screen
+
+* **Canvas** (middle): your game window as it will look. It really runs your model and
+  views to draw it, so what you see is what your code draws.
+* **Hierarchy** (left): the window, the main view with its sprites, and the model classes.
+* **Shapes** (left): shapes to drag onto a sprite.
+* **Properties** (right): everything about what you selected.
+* **Events / Issues / Game output** (bottom): your key and mouse bindings, problems in
+  your code, and what the game prints when you run it.
+
+## 4. Game objects
+
+**Add game object** asks for a name, such as `Player`. You get two new classes:
+
+* `Player` in `player.py`: the model. Pure Python, no arcade (rule 1).
+* `PlayerView` in `playerview.py`: a sprite that draws a `Player` with Pillow.
+
+`GameModel` gets a `player`, and `GameView` places a `PlayerView` in the window.
+
+* **Move** a sprite by dragging it; **resize** it with the square in its bottom-right
+  corner. The numbers in `gameview.py` change with it.
+* Select a sprite to see its **position and size**, its **drawing** and its **model**.
+
+## 5. Model properties and methods
+
+In the properties of a game object (or of `GameModel`), **Add property** asks for a name, a
+type and a start value. The designer adds `lives: int` at the top of the class and
+`self.lives = 3` in `__init__`, as in chapter 5.7. Change the start value in the table.
+**Add method** adds an empty method for you to fill in.
+
+Model properties describe the game, not the screen: a row and a column, a score, a speed.
+Never pixels or colours (rule 1).
+
+## 6. Drawing
+
+Drag a **Rectangle, Ellipse, Circle, Line or Text** from the Shapes panel onto a sprite.
+Select a shape in the **Drawing** list to change its position, colours, line width or
+text. Coordinates are pixels in the sprite's own image, from its top-left corner, exactly
+like `draw.rectangle(...)` in Pillow.
+
+**Picture: Choose…** lets the sprite start from a picture (it is copied into `assets/`).
+Shapes are drawn on top of it.
+
+Shapes that you make depend on the model in the code, such as a circle whose radius is
+`self.model.lives * 10`, show a 🔒: the designer shows them but leaves them to you.
+
+## 7. Events
+
+**Bind event** connects something the player does to a method of the model:
+
+| When | Code |
+|------|------|
+| Key pressed / released | `if symbol == arcade.key.LEFT:` in `on_key_press` / `on_key_release` |
+| Mouse button pressed / released | `if button == arcade.MOUSE_BUTTON_LEFT:` |
+| Mouse moved / dragged | `on_mouse_motion` / `on_mouse_drag`, optionally passing `x, y` |
+| Every frame | `if self.my_model.tick(delta_time):` in `on_update` (course 7.7) |
+
+Choose an existing method, or type a new name: the designer then creates an empty method
+in the model for you, for example `player.move_left`. The controller only calls the model
+and then refreshes the view (rules 6 and 7); the real work goes in the model method.
+
+`tick(self, delta_time: float) -> bool` must return `True` when something changed, so the
+view is refreshed.
+
+## 8. Run your game
+
+**▶ Run game** starts `gamecontroller.py`; what it prints appears under **Game output**.
+You can also run it from PyCharm as always.
+
+## 9. Working together with PyCharm
+
+* Change any code you like in PyCharm. When you save, the designer reads it again.
+* The designer changes only the lines it needs to and keeps your comments and code.
+* Removing a game object or a binding never deletes the methods you wrote. The designer
+  asks before it deletes a file.
+* A sprite whose position you compute in code (for example in a loop, or `width / 2`)
+  shows a 🔒 and cannot be dragged: change it in the code.
+* **Open in PyCharm** buttons and double-clicks on issues jump to the right line.
+
+## 10. Issues
+
+The **Issues** tab checks the course rules, for example:
+
+* *Rule 1: the model must not know about arcade*: remove `import arcade` from the model.
+* *Rule 2: the view only reads the model*: a view changes `self.model...`; move that to a
+  model method.
+* *Rule 7: the controller changes the model only through methods*: call a method instead
+  of assigning `self.my_model.score = 0`.
+* *Expose `x` at the top of the class with a type hint* (5.7.1).
+
+When your code crashes, a red bar shows the error and the canvas keeps the last picture
+that worked. Double-click the issue to go to the line.
+
+## 11. Problems?
+
+* **The canvas stays empty or shows an old picture:** look at the red bar and the
+  Issues tab: your model or view probably raises an error.
+* **"Building the model and view took longer than 10 seconds":** there is an endless loop
+  in a constructor or in `refresh()`.
+* **Fonts:** use `"assets/DejaVuSans.ttf"`. `"arial.ttf"` does not exist on macOS.
+* **Another Python:** the designer previews and runs your game with the Python it was
+  installed in. To use another one, add `"python": "path/to/python"` to
+  `.arcade_designer.json`.

@@ -28,7 +28,13 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("--output", type=Path, help="folder for the sprite images")
     preview.add_argument("--timeout", type=float, default=10.0)
 
+    tool = commands.add_parser("pycharm-tool", help="add 'Open in Arcade Designer' to PyCharm's Tools menu")
+    tool.add_argument("--install", action="store_true",
+                      help="write the tool into PyCharm's settings (restart PyCharm afterwards)")
+
     args = parser.parse_args(argv)
+    if args.command == "pycharm-tool":
+        return _pycharm_tool(args.install)
     if args.command == "init":
         try:
             written = init_project(args.folder, title=args.title, width=args.width, height=args.height)
@@ -63,6 +69,25 @@ def _print_preview(project: Project, output: Path | None, timeout: float) -> int
     if result.error:
         print(f"error: {result.error}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _pycharm_tool(install: bool) -> int:
+    from .pycharm import config_folders, install_tool, tool_xml
+
+    if not install:
+        print(tool_xml(), end="")
+        print("\nRun again with --install to add it to PyCharm, or add it by hand: "
+              "Settings > Tools > External Tools.", file=sys.stderr)
+        return 0
+    folders = config_folders()
+    if not folders:
+        print("error: no PyCharm settings folder found. Start PyCharm once, or add the tool by hand: "
+              "Settings > Tools > External Tools.", file=sys.stderr)
+        return 1
+    for path in install_tool(folders):
+        print(f"installed {path}")
+    print("Restart PyCharm; then use Tools > External Tools > Open in Arcade Designer.")
     return 0
 
 
