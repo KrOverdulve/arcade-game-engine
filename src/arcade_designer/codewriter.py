@@ -1,0 +1,797 @@
+"""Small, targeted edits to the student's code.
+
+Every operation reads the current code, changes only what it must (with libcst,
+so comments and formatting survive) and collects the new file contents in a
+:class:`ChangeSet`. Nothing touches the disk until ``ChangeSet.apply()``, so an
+operation that fails halfway changes nothing. After applying, analyse the
+project again: the code is the source of truth.
+"""
+
+import keyword
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import libcst as cst
+
+from . import naming
+from .analyzer import ClassInfo, Placement, Project, Role
+from .scaffold import render_template
+
+
+BLANK = cst.EmptyLine(indent=False)  # a blank line without trailing spaces
+
+
+class EditError(Exception):
+    """The edit cannot be made safely; the message is meant for the student."""
+
+
+@dataclass
+class ChangeSet:
+    files: dict[Path, str] = field(default_factory=dict)
+    created: set[Path] = field(default_factory=set)
+
+    def read(self, path: Path) -> str:
+        if path in self.files:
+            return self.files[path]
+        return path.read_text(encoding="utf-8")
+
+    def write(self, path: Path, text: str) -> None:
+        self.files[path] = text
+
+    def create(self, path: Path, text: str) -> None:
+        if path.exists() or path in self.files:
+            raise EditError(f"{path.name} already exists.")
+        self.files[path] = text
+        self.created.add(path)
+
+    def apply(self) -> list[Path]:
+        for path in self.created:
+            if path.exists():
+                raise EditError(f"{path.name} already exists.")
+        for path, text in self.files.items():
+            path.write_text(text, encoding="utf-8")
+        return list(self.files)
+
+
+# ======================================================================= helpers
+
+
+def _number(value: float) -> str:
+    value = float(value)
+    return str(int(value)) if value.is_integer() else repr(round(value, 2))
+
+
+def _is_number(node: cst.BaseExpression) -> bool:
+    if isinstance(node, cst.UnaryOperation) and isinstance(node.operator, cst.Minus):
+        node = node.expression
+    return isinstance(node, (cst.Integer, cst.Float))
+
+
+def _check_identifier(name: str, what: str) -> None:
+    if not name.isidentifier() or keyword.iskeyword(name):
+        raise EditError(f"{name!r} is not a valid {what} name.")
+
+
+def _check_expression(text: str, what: str) -> cst.BaseExpression:
+    try:
+        return cst.parse_expression(text)
+    except cst.ParserSyntaxError:
+        raise EditError(f"{text!r} is not a valid {what}.") from None
+
+
+def _statement(code: str, blank_before: bool = False) -> cst.BaseStatement:
+    node = cst.parse_statement(code if code.endswith("\n") else code + "\n")
+    if blank_before:
+        node = node.with_changes(leading_lines=[BLANK])
+    return node
+
+
+def _code(module: cst.Module, node: cst.CSTNode) -> str:
+    return module.code_for_node(node).strip()
+
+
+def _find_class(module: cst.Module, name: str) -> cst.ClassDef:
+    for statement in module.body:
+        if isinstance(statement, cst.ClassDef) and statement.name.value == name:
+            return statement
+    raise EditError(f"Class {name} not found.")
+
+
+def _find_method(cls: cst.ClassDef, name: str) -> cst.FunctionDef | None:
+    for statement in cls.body.body:
+        if isinstance(statement, cst.FunctionDef) and statement.name.value == name:
+            return statement
+    return None
+
+
+def _small(statement: cst.CSTNode) -> cst.BaseSmallStatement | None:
+    """The only small statement on a simple line, e.g. the Assign in ``x = 1``."""
+    if isinstance(statement, cst.SimpleStatementLine) and len(statement.body) == 1:
+        return statement.body[0]
+    return None
+
+
+def _is_pass_only(block: cst.BaseSuite) -> bool:
+    return (isinstance(block, cst.IndentedBlock) and len(block.body) == 1
+            and isinstance(_small(block.body[0]), cst.Pass))
+
+
+def _set_body(node: cst.FunctionDef | cst.ClassDef | cst.If | cst.Else,
+              statements: list[cst.BaseStatement]) -> cst.CSTNode:
+    if not statements:
+        statements = [_statement("pass")]
+    return node.with_changes(body=node.body.with_changes(body=tuple(statements)))
+
+
+def _assign_target(module: cst.Module, statement: cst.CSTNode) -> tuple[str, cst.Assign] | None:
+    small = _small(statement)
+    if isinstance(small, cst.Assign) and len(small.targets) == 1:
+        return _code(module, small.targets[0].target), small
+    return None
+
+
+def _ensure_import(module: cst.Module, from_module: str, name: str) -> cst.Module:
+    last_import = -1
+    for index, statement in enumerate(module.body):
+        small = _small(statement)
+        if isinstance(small, (cst.Import, cst.ImportFrom)):
+            last_import = index
+            if (isinstance(small, cst.ImportFrom) and small.module is not None
+                    and _code(module, small.module) == from_module
+                    and not isinstance(small.names, cst.ImportStar)
+                    and any(alias.name.value == name for alias in small.names)):
+                return module
+    new_import = _statement(f"from {from_module} import {name}")
+    body = list(module.body)
+    body.insert(last_import + 1, new_import)
+    if last_import == -1 and len(body) > 1:
+        # PEP 8: two blank lines between the imports and the first class.
+        following = body[1]
+        if isinstance(following, (cst.ClassDef, cst.FunctionDef)) and len(following.leading_lines) < 2:
+            body[1] = following.with_changes(leading_lines=[BLANK, BLANK])
+    return module.with_changes(body=body)
+
+
+def _remove_import(module: cst.Module, from_module: str, name: str) -> cst.Module:
+    body: list[cst.CSTNode] = []
+    for statement in module.body:
+        small = _small(statement)
+        if (isinstance(small, cst.ImportFrom) and small.module is not None
+                and _code(module, small.module) == from_module and not isinstance(small.names, cst.ImportStar)):
+            remaining = [alias for alias in small.names if alias.name.value != name]
+            if not remaining:
+                continue
+            if len(remaining) != len(small.names):
+                remaining[-1] = remaining[-1].with_changes(comma=cst.MaybeSentinel.DEFAULT)
+                statement = statement.with_changes(body=[small.with_changes(names=remaining)])
+        body.append(statement)
+    if body and module.body and body[0] is not module.body[0] and isinstance(body[0], cst.ClassDef):
+        body[0] = body[0].with_changes(leading_lines=[])
+    return module.with_changes(body=body)
+
+
+def _edit_class(changes: ChangeSet, info: ClassInfo, edit) -> None:
+    """Apply ``edit(module, class_node) -> module`` to the file holding ``info``."""
+    module = cst.parse_module(changes.read(info.file))
+    module = edit(module, _find_class(module, info.name))
+    changes.write(info.file, module.code)
+
+
+def _class(project: Project, name: str, role: Role | None = None) -> ClassInfo:
+    info = project.classes.get(name)
+    if info is None:
+        raise EditError(f"Class {name} not found.")
+    if role is not None and info.role != role:
+        raise EditError(f"{name} is not a {role}.")
+    return info
+
+
+# ======================================================================= window
+
+
+def set_window(
+    changes: ChangeSet,
+    project: Project,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    title: str | None = None,
+    background: str | None = None,
+) -> None:
+    """Change the arguments of ``super().__init__(...)`` and the background colour.
+
+    ``background`` is an expression such as ``arcade.color.YELLOW`` or ``(30, 30, 60)``.
+    """
+    if project.controller is None:
+        raise EditError("No controller found.")
+    values: dict[str, str] = {}
+    if width is not None:
+        values["width"] = str(int(width))
+    if height is not None:
+        values["height"] = str(int(height))
+    if title is not None:
+        values["title"] = cst.SimpleString(_quote(title)).value
+    if background is not None:
+        _check_expression(background, "colour")
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        init = _find_method(cls, "__init__")
+        if init is None:
+            raise EditError(f"{cls.name.value} has no __init__.")
+        statements = list(init.body.body)
+        super_index = None
+        for index, statement in enumerate(statements):
+            small = _small(statement)
+            if not (isinstance(small, cst.Expr) and isinstance(small.value, cst.Call)):
+                continue
+            call = small.value
+            function = _code(module, call.func)
+            if function == "super().__init__":
+                super_index = index
+                statements[index] = statement.with_changes(body=[small.with_changes(value=_set_window_args(call, values))])
+            elif function == "arcade.set_background_color" and background is not None:
+                new_call = call.with_changes(args=[cst.Arg(cst.parse_expression(background))])
+                statements[index] = statement.with_changes(body=[small.with_changes(value=new_call)])
+                values["background done"] = "yes"
+        if super_index is None:
+            raise EditError("super().__init__(...) not found in the controller.")
+        if background is not None and "background done" not in values:
+            statements.insert(super_index + 1, _statement(f"arcade.set_background_color({background})"))
+        return module.deep_replace(init, _set_body(init, statements))
+
+    _edit_class(changes, _class(project, project.controller), edit)
+
+
+def _quote(text: str) -> str:
+    if "\n" in text:
+        raise EditError("The title must be on one line.")
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _set_window_args(call: cst.Call, values: dict[str, str]) -> cst.Call:
+    order = ("width", "height", "title")
+    args = list(call.args)
+    positional = [i for i, a in enumerate(args) if a.keyword is None]
+    done = set()
+    for name, index in zip(order, positional):
+        if name in values:
+            args[index] = args[index].with_changes(value=cst.parse_expression(values[name]))
+        done.add(name)
+    for index, arg in enumerate(args):
+        if arg.keyword is not None and arg.keyword.value in values:
+            args[index] = arg.with_changes(value=cst.parse_expression(values[arg.keyword.value]))
+            done.add(arg.keyword.value)
+    for name in order:
+        if name in values and name not in done:
+            args.append(cst.Arg(cst.parse_expression(values[name]), keyword=cst.Name(name),
+                                equal=cst.AssignEqual(cst.SimpleWhitespace(""), cst.SimpleWhitespace(""))))
+    return call.with_changes(args=_fix_commas(args))
+
+
+def _fix_commas(args: list[cst.Arg]) -> list[cst.Arg]:
+    comma = cst.Comma(whitespace_after=cst.SimpleWhitespace(" "))
+    fixed = []
+    for index, arg in enumerate(args):
+        last = index == len(args) - 1
+        if last:
+            fixed.append(arg.with_changes(comma=cst.MaybeSentinel.DEFAULT))
+        elif not isinstance(arg.comma, cst.Comma):
+            fixed.append(arg.with_changes(comma=comma))
+        else:
+            fixed.append(arg)
+    return fixed
+
+
+# ======================================================================= subview placement
+
+
+def _main_view(project: Project) -> ClassInfo:
+    if project.main_view is None:
+        raise EditError("No main view found.")
+    return _class(project, project.main_view)
+
+
+def _check_editable(placement: Placement) -> None:
+    if placement.computed or not placement.variable:
+        raise EditError(f"The position of this {placement.view_class} is computed in code (line {placement.line}).")
+
+
+def move_subview(changes: ChangeSet, project: Project, placement: Placement, x: float, y: float) -> None:
+    """Set ``var.center_x`` and ``var.center_y`` to new numbers."""
+    _check_editable(placement)
+    targets = {f"{placement.variable}.center_x": _number(x), f"{placement.variable}.center_y": _number(y)}
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        init = _find_method(cls, "__init__")
+        statements = list(init.body.body)
+        created_at = None
+        last_position = None
+        for index, statement in enumerate(statements):
+            found = _assign_target(module, statement)
+            if found is None:
+                continue
+            target, assign = found
+            if target == placement.variable and isinstance(assign.value, cst.Call):
+                created_at = index
+            elif target in targets:
+                if not _is_number(assign.value):
+                    raise EditError(f"{target} is computed in code ({_code(module, assign.value)}); "
+                                    "change it there or replace it with a number.")
+                new = assign.with_changes(value=cst.parse_expression(targets.pop(target)))
+                statements[index] = statement.with_changes(body=[new])
+                last_position = index
+        if created_at is None:
+            raise EditError(f"{placement.variable} = {placement.view_class}(...) not found.")
+        insert_at = (last_position if last_position is not None else created_at) + 1
+        for target, value in targets.items():  # coordinates that were not set yet
+            statements.insert(insert_at, _statement(f"{target} = {value}"))
+            insert_at += 1
+        return module.deep_replace(init, _set_body(init, statements))
+
+    _edit_class(changes, _main_view(project), edit)
+
+
+def resize_subview(changes: ChangeSet, project: Project, placement: Placement, width: float, height: float) -> None:
+    """Change the size arguments of the subview's constructor call."""
+    _check_editable(placement)
+    subview = _class(project, placement.view_class, Role.SUBVIEW)
+    parameters = subview.methods["__init__"].param_names if "__init__" in subview.methods else []
+    if placement.square:
+        if round(width) != round(height):
+            raise EditError(f"{placement.view_class} is square: it has one size parameter.")
+        new_values = {"size": _number(width)}
+    else:
+        if "width" not in parameters or "height" not in parameters:
+            raise EditError(f"{placement.view_class}.__init__ has no width and height parameters.")
+        new_values = {"width": _number(width), "height": _number(height)}
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        init = _find_method(cls, "__init__")
+        for statement in init.body.body:
+            found = _assign_target(module, statement)
+            if found and found[0] == placement.variable and isinstance(found[1].value, cst.Call):
+                call = found[1].value
+                return module.deep_replace(call, _set_call_args(call, parameters, new_values))
+        raise EditError(f"{placement.variable} = {placement.view_class}(...) not found.")
+
+    _edit_class(changes, _main_view(project), edit)
+
+
+def _set_call_args(call: cst.Call, parameters: list[str], values: dict[str, str]) -> cst.Call:
+    args = list(call.args)
+    positional = [a for a in args if a.keyword is None and not a.star]
+    remaining = dict(values)
+    for index, arg in enumerate(args):
+        name = arg.keyword.value if arg.keyword else None
+        if name is None and arg in positional and positional.index(arg) < len(parameters):
+            name = parameters[positional.index(arg)]
+        if name in remaining:
+            args[index] = arg.with_changes(value=cst.parse_expression(remaining.pop(name)))
+    for name in parameters:  # append missing ones in parameter order, positional while possible
+        if name not in remaining:
+            continue
+        can_be_positional = (all(a.keyword is None for a in args)
+                             and parameters.index(name) == len(args))
+        if can_be_positional:
+            args.append(cst.Arg(cst.parse_expression(remaining.pop(name))))
+        else:
+            args.append(cst.Arg(cst.parse_expression(remaining.pop(name)), keyword=cst.Name(name),
+                                equal=cst.AssignEqual(cst.SimpleWhitespace(""), cst.SimpleWhitespace(""))))
+    return call.with_changes(args=_fix_commas(args))
+
+
+# ======================================================================= model properties and methods
+
+
+def add_property(changes: ChangeSet, project: Project, class_name: str, name: str, type_: str, initial: str) -> None:
+    """Expose ``name: type_`` at the top of a model class and set it in ``__init__``."""
+    info = _class(project, class_name, Role.MODEL)
+    _check_identifier(name, "property")
+    if name in info.members or name in info.init_assignments:
+        raise EditError(f"{class_name} already has a property {name}.")
+    _check_expression(type_, "type")
+    _check_expression(initial, "value")
+    referenced = [c for c in re.findall(r"[A-Za-z_]\w*", type_ + " " + initial)
+                  if c in project.classes and project.classes[c].file != info.file]
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        body = list(cls.body.body)
+        last_member = max((i for i, s in enumerate(body)
+                           if isinstance(_small(s), cst.AnnAssign)
+                           and isinstance(_small(s).target, cst.Name)), default=-1)
+        if _is_pass_only(cls.body):
+            body = []
+        body.insert(last_member + 1, _statement(f"{name}: {type_}"))
+        if last_member == -1 and len(body) > 1 and not body[1].leading_lines:
+            body[1] = body[1].with_changes(leading_lines=[BLANK])
+
+        init_index = next((i for i, s in enumerate(body)
+                           if isinstance(s, cst.FunctionDef) and s.name.value == "__init__"), None)
+        assignment = _statement(f"self.{name} = {initial}")
+        if init_index is None:
+            init = cst.parse_statement(f"def __init__(self):\n    self.{name} = {initial}\n")
+            last = max((i for i, s in enumerate(body) if isinstance(_small(s), cst.AnnAssign)), default=-1)
+            body.insert(last + 1, init.with_changes(leading_lines=[BLANK]))
+        else:
+            init = body[init_index]
+            statements = [] if _is_pass_only(init.body) else list(init.body.body)
+            statements.append(assignment)
+            body[init_index] = _set_body(init, statements)
+        return module.deep_replace(cls, _set_body(cls, body))
+
+    _edit_class(changes, info, edit)
+    for referenced_name in referenced:
+        _add_import_to(changes, info, project.classes[referenced_name])
+
+
+def _add_import_to(changes: ChangeSet, info: ClassInfo, imported: ClassInfo) -> None:
+    module = cst.parse_module(changes.read(info.file))
+    changes.write(info.file, _ensure_import(module, imported.file.stem, imported.name).code)
+
+
+def set_initial_value(changes: ChangeSet, project: Project, class_name: str, name: str, initial: str) -> None:
+    """Change ``self.name = ...`` in ``__init__``."""
+    info = _class(project, class_name, Role.MODEL)
+    _check_expression(initial, "value")
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        init = _find_method(cls, "__init__")
+        if init is not None:
+            for statement in init.body.body:
+                found = _assign_target(module, statement)
+                if found and found[0] == f"self.{name}":
+                    return module.deep_replace(found[1], found[1].with_changes(value=cst.parse_expression(initial)))
+        raise EditError(f"self.{name} = ... not found in {class_name}.__init__.")
+
+    _edit_class(changes, info, edit)
+
+
+def remove_property(changes: ChangeSet, project: Project, class_name: str, name: str) -> None:
+    info = _class(project, class_name, Role.MODEL)
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        body = []
+        for statement in cls.body.body:
+            small = _small(statement)
+            if isinstance(small, cst.AnnAssign) and isinstance(small.target, cst.Name) and small.target.value == name:
+                continue
+            if isinstance(statement, cst.FunctionDef) and statement.name.value == "__init__":
+                kept = [s for s in statement.body.body
+                        if (_assign_target(module, s) or ("", None))[0] != f"self.{name}"]
+                statement = _set_body(statement, kept)
+            body.append(statement)
+        return module.deep_replace(cls, _set_body(cls, body))
+
+    _edit_class(changes, info, edit)
+
+
+def add_method(
+    changes: ChangeSet,
+    project: Project,
+    class_name: str,
+    name: str,
+    params: str = "",
+    returns: str | None = None,
+    body: str = "pass",
+) -> None:
+    """Add a method stub at the end of a model class."""
+    info = _class(project, class_name, Role.MODEL)
+    _check_identifier(name, "method")
+    if name in info.methods:
+        raise EditError(f"{class_name} already has a method {name}.")
+    signature = f"self, {params}" if params else "self"
+    arrow = f" -> {returns}" if returns else ""
+    method = cst.parse_statement(f"def {name}({signature}){arrow}:\n    {body}\n")
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        statements = [] if _is_pass_only(cls.body) else list(cls.body.body)
+        statements.append(method.with_changes(leading_lines=[BLANK] if statements else []))
+        return module.deep_replace(cls, _set_body(cls, statements))
+
+    _edit_class(changes, info, edit)
+
+
+def resolve_model_call(project: Project, path: str) -> tuple[ClassInfo, str]:
+    """``player.move_left`` -> (the Player class, "move_left"), following the main model's members."""
+    if project.main_model is None:
+        raise EditError("No main model found.")
+    *attributes, method = path.split(".")
+    info = _class(project, project.main_model)
+    for attribute in attributes:
+        member = info.members.get(attribute)
+        names = re.findall(r"[A-Za-z_]\w*", member.type) if member else []
+        classes = [n for n in names if n in project.classes]
+        if len(classes) != 1:
+            raise EditError(f"{info.name}.{attribute} is not a model object the designer can follow.")
+        info = project.classes[classes[0]]
+    _check_identifier(method, "method")
+    return info, method
+
+
+# ======================================================================= game objects
+
+
+def add_game_object(
+    changes: ChangeSet,
+    project: Project,
+    name: str,
+    *,
+    x: float,
+    y: float,
+    width: float = 100,
+    height: float = 100,
+) -> None:
+    """New model and view classes, a member on the main model and a subview in the main view."""
+    error = naming.validate_class_name(name)
+    if error:
+        raise EditError(error)
+    view_name = naming.view_class_name(name)
+    for class_name in (name, view_name):
+        if class_name in project.classes:
+            raise EditError(f"There is already a class {class_name}.")
+    if project.main_model is None:
+        raise EditError("No main model found.")
+    main_model = _class(project, project.main_model)
+    main_view = _main_view(project)
+    if "sprites" not in main_view.init_assignments:
+        raise EditError(f"{main_view.name} needs a sprite list: self.sprites = arcade.SpriteList().")
+
+    module_name = naming.module_name(name)
+    attribute = naming.snake_case(name)
+    if attribute in main_model.members:
+        raise EditError(f"{main_model.name} already has a property {attribute}.")
+    model_file = project.folder / f"{module_name}.py"
+    view_file = project.folder / f"{module_name}view.py"
+    changes.create(model_file, render_template("objectmodel.py.tmpl", name=name))
+    changes.create(view_file, render_template("objectview.py.tmpl", name=name, module=module_name,
+                                              width=int(width), height=int(height)))
+
+    add_property(changes, project, main_model.name, attribute, name, f"{name}()")
+    _add_import(changes, main_model.file, module_name, name)
+
+    used = {p.variable for p in project.placements}
+    variable = f"{attribute}_view"
+    counter = 2
+    while variable in used:
+        variable, counter = f"{attribute}_view{counter}", counter + 1
+    block = [
+        _statement(f"{variable} = {view_name}(self.model.{attribute}, {_number(width)}, {_number(height)})",
+                   blank_before=True),
+        _statement(f"{variable}.center_x = {_number(x)}"),
+        _statement(f"{variable}.center_y = {_number(y)}"),
+        _statement(f"self.sprites.append({variable})"),
+    ]
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        init = _find_method(cls, "__init__")
+        return module.deep_replace(init, _set_body(init, list(init.body.body) + block))
+
+    _edit_class(changes, main_view, edit)
+    _add_import(changes, main_view.file, f"{module_name}view", view_name)
+
+
+def _add_import(changes: ChangeSet, path: Path, from_module: str, name: str) -> None:
+    module = cst.parse_module(changes.read(path))
+    changes.write(path, _ensure_import(module, from_module, name).code)
+
+
+def remove_game_object(changes: ChangeSet, project: Project, name: str) -> list[Path]:
+    """Remove a game object from the main model and the main view.
+
+    The object's own files are not deleted (they may hold the student's work);
+    they are returned so the editor can offer to delete them.
+    """
+    info = _class(project, name, Role.MODEL)
+    view_name = naming.view_class_name(name)
+    main_model = _class(project, project.main_model) if project.main_model else None
+    main_view = _main_view(project)
+    variables = {p.variable for p in project.placements if p.view_class == view_name and p.variable}
+    if any(p.view_class == view_name and p.computed for p in project.placements):
+        raise EditError(f"Some {view_name}s are created in a loop or if; remove those in the code.")
+
+    def edit_view(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        init = _find_method(cls, "__init__")
+        kept = []
+        for statement in init.body.body:
+            found = _assign_target(module, statement)
+            if found and (found[0] in variables or found[0].rpartition(".")[0] in variables):
+                continue
+            small = _small(statement)
+            if (isinstance(small, cst.Expr) and isinstance(small.value, cst.Call)
+                    and _code(module, small.value.func).endswith(".append") and len(small.value.args) == 1
+                    and _code(module, small.value.args[0].value) in variables):
+                continue
+            kept.append(statement)
+        return module.deep_replace(init, _set_body(init, kept))
+
+    _edit_class(changes, main_view, edit_view)
+    view_module = cst.parse_module(changes.read(main_view.file))
+    view_info = project.classes.get(view_name)
+    if view_info is not None:
+        changes.write(main_view.file, _remove_import(view_module, view_info.file.stem, view_name).code)
+
+    if main_model is not None:
+        for attribute, member in main_model.members.items():
+            if re.fullmatch(rf"{name}(\s*\|\s*None)?", member.type):
+                remove_property(changes, project, main_model.name, attribute)
+        if main_model.file != info.file:
+            module = cst.parse_module(changes.read(main_model.file))
+            changes.write(main_model.file, _remove_import(module, info.file.stem, name).code)
+
+    files = [info.file]
+    if view_info is not None:
+        files.append(view_info.file)
+    return files
+
+
+# ======================================================================= events
+
+
+HANDLER_PARAMS = {
+    "on_key_press": "symbol: int, modifiers: int",
+    "on_key_release": "symbol: int, modifiers: int",
+    "on_mouse_press": "x: int, y: int, button: int, modifiers: int",
+    "on_mouse_release": "x: int, y: int, button: int, modifiers: int",
+    "on_update": "delta_time: float",
+}
+
+
+def _condition(handler: str, trigger: str | None) -> str | None:
+    if handler in ("on_key_press", "on_key_release"):
+        if not trigger or not re.fullmatch(r"[A-Z][A-Z0-9_]*", trigger):
+            raise EditError(f"{trigger!r} is not a key name such as ESCAPE or UP.")
+        return f"symbol == arcade.key.{trigger}"
+    if handler in ("on_mouse_press", "on_mouse_release"):
+        if not trigger or not re.fullmatch(r"MOUSE_BUTTON_[A-Z]+", trigger):
+            raise EditError(f"{trigger!r} is not a mouse button such as MOUSE_BUTTON_LEFT.")
+        return f"button == arcade.{trigger}"
+    if handler == "on_update":
+        return None
+    raise EditError(f"The designer cannot bind events to {handler}.")
+
+
+def add_binding(changes: ChangeSet, project: Project, handler: str, trigger: str | None, model_call: str) -> None:
+    """Bind an event to a model method, creating the method stub when it does not exist yet.
+
+    ``handler`` is e.g. ``on_key_press``, ``trigger`` a key (``ESCAPE``), a mouse
+    button (``MOUSE_BUTTON_LEFT``) or None for ``on_update``; ``model_call`` is a
+    method of the main model (``reset``) or of one of its objects (``player.move_left``).
+    """
+    condition = _condition(handler, trigger)
+    if project.controller is None:
+        raise EditError("No controller found.")
+    target, method = resolve_model_call(project, model_call)
+    if method not in target.methods:
+        if handler == "on_update":
+            add_method(changes, project, target.name, method, "delta_time: float", "bool", "return False")
+        else:
+            add_method(changes, project, target.name, method)
+
+    call = f"self.my_model.{model_call}()"
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        function = _find_method(cls, handler)
+        if function is None:
+            function = cst.parse_statement(f"def {handler}(self, {HANDLER_PARAMS[handler]}):\n    pass\n")
+            function = function.with_changes(leading_lines=[BLANK])
+            module = module.deep_replace(cls, _set_body(cls, list(cls.body.body) + [function]))
+            cls = _find_class(module, cls.name.value)
+            function = _find_method(cls, handler)
+
+        statements = [] if _is_pass_only(function.body) else list(function.body.body)
+        if condition is None:  # on_update: if self.my_model.tick(delta_time): refresh
+            update_call = f"self.my_model.{model_call}(delta_time)"
+            if any(update_call in _code(module, s) for s in statements):
+                return module
+            statements.append(_statement(f"if {update_call}:\n    self.my_view.refresh()"))
+            return module.deep_replace(function, _set_body(function, statements))
+
+        chain = next((s for s in statements if isinstance(s, cst.If) and _is_trigger_chain(module, s)), None)
+        if chain is None:
+            statements.insert(0, _statement(f"if {condition}:\n    {call}\n    self.my_view.refresh()"))
+            return module.deep_replace(function, _set_body(function, statements))
+
+        node: cst.If = chain
+        while True:
+            if _normalise(_code(module, node.test)) == _normalise(condition):
+                branch = list(node.body.body)
+                if any(_code(module, s) == call for s in branch):
+                    return module
+                refresh_at = next((i for i, s in enumerate(branch) if _code(module, s) == "self.my_view.refresh()"),
+                                  len(branch))
+                branch.insert(refresh_at, _statement(call))
+                return module.deep_replace(node, _set_body(node, branch))
+            if not isinstance(node.orelse, cst.If):
+                break
+            node = node.orelse
+        new_branch = cst.parse_statement(f"if {condition}:\n    {call}\n    self.my_view.refresh()\n")
+        return module.deep_replace(node, node.with_changes(orelse=new_branch.with_changes(orelse=node.orelse)))
+
+    _edit_class(changes, _class(project, project.controller), edit)
+
+
+def _normalise(code: str) -> str:
+    return re.sub(r"\s+", "", code)
+
+
+def _is_trigger_chain(module: cst.Module, node: cst.If) -> bool:
+    return bool(re.fullmatch(r"(symbol|button)==arcade\..+", _normalise(_code(module, node.test))))
+
+
+def remove_binding(changes: ChangeSet, project: Project, handler: str, trigger: str | None, model_call: str) -> None:
+    """Undo :func:`add_binding`. Empty branches disappear; the model method stays."""
+    condition = _condition(handler, trigger)
+    if project.controller is None:
+        raise EditError("No controller found.")
+
+    def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
+        function = _find_method(cls, handler)
+        if function is None:
+            raise EditError(f"The controller has no {handler}.")
+        statements = list(function.body.body)
+
+        if condition is None:
+            update_call = f"self.my_model.{model_call}(delta_time)"
+            kept = [s for s in statements if not (isinstance(s, cst.If) and _code(module, s.test) == update_call)]
+            if len(kept) == len(statements):
+                raise EditError(f"{handler} does not call {model_call}.")
+            return _replace_or_drop(module, cls, function, kept)
+
+        call = f"self.my_model.{model_call}()"
+        for index, statement in enumerate(statements):
+            if not (isinstance(statement, cst.If) and _is_trigger_chain(module, statement)):
+                continue
+            branches = _flatten(statement)
+            for position, (test, body) in enumerate(branches):
+                if test is None or _normalise(_code(module, test)) != _normalise(condition):
+                    continue
+                kept = [s for s in body.body if _code(module, s) != call]
+                if len(kept) == len(body.body):
+                    raise EditError(f"{trigger} does not call {model_call}.")
+                if all(_code(module, s) == "self.my_view.refresh()" for s in kept):
+                    del branches[position]
+                else:
+                    branches[position] = (test, body.with_changes(body=tuple(kept)))
+                rebuilt = _rebuild(statement, branches)
+                if rebuilt is None:
+                    del statements[index]
+                else:
+                    statements[index] = rebuilt
+                return _replace_or_drop(module, cls, function, statements)
+        raise EditError(f"{trigger} is not bound in {handler}.")
+
+    _edit_class(changes, _class(project, project.controller), edit)
+
+
+def _flatten(node: cst.If) -> list[tuple[cst.BaseExpression | None, cst.BaseSuite]]:
+    branches: list[tuple[cst.BaseExpression | None, cst.BaseSuite]] = []
+    current: cst.If | cst.Else | None = node
+    while current is not None:
+        if isinstance(current, cst.If):
+            branches.append((current.test, current.body))
+            current = current.orelse
+        else:
+            branches.append((None, current.body))
+            current = None
+    return branches
+
+
+def _rebuild(original: cst.If, branches: list[tuple[cst.BaseExpression | None, cst.BaseSuite]]) -> cst.If | None:
+    if not branches or branches[0][0] is None:
+        return None  # nothing left, or only an else: drop the whole chain
+    result: cst.If | cst.Else | None = None
+    for test, body in reversed(branches):
+        if test is None:
+            result = cst.Else(body=body)
+        else:
+            result = cst.If(test=test, body=body, orelse=result)
+    return result.with_changes(leading_lines=original.leading_lines)
+
+
+def _replace_or_drop(module: cst.Module, cls: cst.ClassDef, function: cst.FunctionDef,
+                     statements: list[cst.BaseStatement]) -> cst.Module:
+    if statements:
+        return module.deep_replace(function, _set_body(function, statements))
+    body = [s for s in cls.body.body if s is not function]
+    return module.deep_replace(cls, _set_body(cls, body))

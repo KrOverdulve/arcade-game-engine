@@ -1,0 +1,325 @@
+import shutil
+from pathlib import Path
+
+import pytest
+
+from arcade_designer import codewriter as cw
+from arcade_designer.analyzer import Role, Severity, analyze
+from arcade_designer.preview import run_preview
+from arcade_designer.scaffold import init_project
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def edit(folder: Path, operation, *args, **kwargs):
+    """Run one code writer operation on a fresh analysis, apply it and return the new analysis."""
+    changes = cw.ChangeSet()
+    result = operation(changes, analyze(folder), *args, **kwargs)
+    changes.apply()
+    return result
+
+
+def no_problems(project) -> list[str]:
+    return [str(i) for i in project.issues if i.severity != Severity.HINT]
+
+
+@pytest.fixture
+def game(tmp_path) -> Path:
+    init_project(tmp_path / "game", title="Test")
+    return tmp_path / "game"
+
+
+@pytest.fixture
+def teller(tmp_path) -> Path:
+    target = tmp_path / "teller"
+    shutil.copytree(FIXTURES / "teller_spritelist", target)
+    return target
+
+
+# ---------------------------------------------------------------- game objects
+
+
+def test_add_game_object_writes_course_style_code(game):
+    edit(game, cw.add_game_object, "Player", x=120, y=80, width=60, height=40)
+
+    assert (game / "gamemodel.py").read_text() == (
+        "from player import Player\n"
+        "\n"
+        "\n"
+        "class GameModel:\n"
+        "    player: Player\n"
+        "\n"
+        "    def __init__(self):\n"
+        "        self.player = Player()\n"
+    )
+    assert (game / "gameview.py").read_text() == (
+        "import arcade\n"
+        "\n"
+        "from gamemodel import GameModel\n"
+        "from playerview import PlayerView\n"
+        "\n"
+        "\n"
+        "class GameView:\n"
+        "    model: GameModel\n"
+        "    sprites: arcade.SpriteList\n"
+        "\n"
+        "    def __init__(self, model: GameModel):\n"
+        "        self.model = model\n"
+        "        self.sprites = arcade.SpriteList()\n"
+        "\n"
+        "        player_view = PlayerView(self.model.player, 60, 40)\n"
+        "        player_view.center_x = 120\n"
+        "        player_view.center_y = 80\n"
+        "        self.sprites.append(player_view)\n"
+        "\n"
+        "    def refresh(self):\n"
+        "        for s in self.sprites:\n"
+        "            s.refresh()\n"
+        "\n"
+        "    def draw(self):\n"
+        "        self.sprites.draw()\n"
+    )
+    project = analyze(game)
+    assert project.classes["Player"].role == Role.MODEL
+    assert project.classes["PlayerView"].role == Role.SUBVIEW
+    assert no_problems(project) == []
+
+
+def test_two_game_objects_run_in_preview(game, tmp_path):
+    edit(game, cw.add_game_object, "Player", x=100, y=100)
+    edit(game, cw.add_game_object, "Enemy", x=300, y=200, width=50, height=50)
+
+    project = analyze(game)
+    assert [p.view_class for p in project.placements] == ["PlayerView", "EnemyView"]
+    preview = run_preview(project, tmp_path / "out")
+    assert preview.ok, preview.error
+    assert [(s.class_name, s.center_x, s.center_y) for s in preview.sprites] == [
+        ("PlayerView", 100, 100), ("EnemyView", 300, 200)]
+    assert all(s.placement is not None for s in preview.sprites)
+
+
+def test_add_game_object_refuses_duplicates_and_bad_names(game):
+    edit(game, cw.add_game_object, "Player", x=0, y=0)
+    for name, message in [("Player", "already a class"), ("player", "capital letter"), ("GameView", "already used")]:
+        with pytest.raises(cw.EditError, match=message):
+            edit(game, cw.add_game_object, name, x=0, y=0)
+
+
+def test_failed_operation_changes_nothing(game):
+    before = {p.name: p.read_text() for p in game.glob("*.py")}
+    (game / "player.py").write_text("# the student's own file\n")
+    with pytest.raises(cw.EditError, match="player.py already exists"):
+        edit(game, cw.add_game_object, "Player", x=0, y=0)
+    after = {p.name: p.read_text() for p in game.glob("*.py") if p.name != "player.py"}
+    assert after == before
+
+
+def test_remove_game_object_keeps_its_files(game):
+    edit(game, cw.add_game_object, "Player", x=10, y=10)
+    edit(game, cw.add_game_object, "Enemy", x=20, y=20)
+    files = edit(game, cw.remove_game_object, "Player")
+
+    assert sorted(f.name for f in files) == ["player.py", "playerview.py"]
+    assert (game / "player.py").exists()
+    project = analyze(game)
+    assert [p.view_class for p in project.placements] == ["EnemyView"]
+    assert "player" not in project.classes["GameModel"].members
+    assert "Player" not in (game / "gamemodel.py").read_text()
+    assert "PlayerView" not in (game / "gameview.py").read_text()
+
+
+# ---------------------------------------------------------------- placement
+
+
+def test_move_and_resize_keep_everything_else(teller):
+    original = (teller / "hoofdview.py").read_text()
+    project = analyze(teller)
+    edit(teller, cw.move_subview, project.placements[0], 150, 175.5)
+    project = analyze(teller)
+    edit(teller, cw.resize_subview, project.placements[0], 300, 250)
+
+    new = (teller / "hoofdview.py").read_text()
+    assert new == original.replace(
+        "cirkelview = CirkelView(self.model, 400, 400)\n        cirkelview.center_x = 200\n        cirkelview.center_y = 200",
+        "cirkelview = CirkelView(self.model, 300, 250)\n        cirkelview.center_x = 150\n        cirkelview.center_y = 175.5")
+
+
+def test_resize_square_subview_adds_missing_size_argument(teller):
+    dots = analyze(teller).placements[1]
+    edit(teller, cw.resize_subview, dots, 80, 80)
+    assert "dotsview = DotsView(model, 80)" in (teller / "hoofdview.py").read_text()
+
+    with pytest.raises(cw.EditError, match="square"):
+        edit(teller, cw.resize_subview, analyze(teller).placements[1], 80, 60)
+
+
+def test_computed_positions_are_locked(tmp_path):
+    shutil.copytree(FIXTURES / "cirkel_teller", tmp_path / "c")
+    placement = analyze(tmp_path / "c").placements[0]
+    with pytest.raises(cw.EditError, match="computed"):
+        edit(tmp_path / "c", cw.move_subview, placement, 10, 10)
+
+
+def test_move_adds_missing_coordinates(game):
+    view = game / "gameview.py"
+    edit(game, cw.add_game_object, "Ball", x=5, y=5)
+    view.write_text(view.read_text().replace("        ball_view.center_y = 5\n", ""))
+    edit(game, cw.move_subview, analyze(game).placements[0], 50, 60)
+    assert "ball_view.center_x = 50\n        ball_view.center_y = 60\n        self.sprites.append" in view.read_text()
+
+
+# ---------------------------------------------------------------- window
+
+
+def test_set_window(teller):
+    edit(teller, cw.set_window, width=640, height=480, title='Say "hi"', background="arcade.color.BLUE")
+    window = analyze(teller).window
+    assert (window.width, window.height, window.title) == ("640", "480", '"Say \\"hi\\""')
+    assert window.background == "arcade.color.BLUE"
+    assert window.options == {"resizable": "True", "pixel_perfect": "True"}
+
+
+# ---------------------------------------------------------------- properties and methods
+
+
+def test_properties(game):
+    edit(game, cw.add_game_object, "Player", x=0, y=0)
+    edit(game, cw.add_property, "Player", "row", "int", "0")
+    edit(game, cw.add_property, "Player", "name", "str", '"Bob"')
+    edit(game, cw.set_initial_value, "Player", "row", "3")
+
+    assert (game / "player.py").read_text() == (
+        "class Player:\n"
+        "    row: int\n"
+        "    name: str\n"
+        "\n"
+        "    def __init__(self):\n"
+        "        self.row = 3\n"
+        '        self.name = "Bob"\n'
+    )
+    edit(game, cw.remove_property, "Player", "row")
+    edit(game, cw.remove_property, "Player", "name")
+    assert (game / "player.py").read_text() == "class Player:\n\n    def __init__(self):\n        pass\n"
+
+
+def test_property_typed_with_another_class_gets_an_import(game):
+    edit(game, cw.add_game_object, "Player", x=0, y=0)
+    edit(game, cw.add_game_object, "Weapon", x=0, y=0)
+    edit(game, cw.add_property, "Player", "weapon", "Weapon | None", "None")
+    text = (game / "player.py").read_text()
+    assert text.startswith("from weapon import Weapon\n\n\nclass Player:\n    weapon: Weapon | None\n")
+    with pytest.raises(cw.EditError, match="already has"):
+        edit(game, cw.add_property, "Player", "weapon", "int", "0")
+    with pytest.raises(cw.EditError, match="not a valid"):
+        edit(game, cw.add_property, "Player", "class", "int", "0")
+
+
+def test_add_method(game):
+    edit(game, cw.add_method, "GameModel", "reset")
+    edit(game, cw.add_method, "GameModel", "tick", "delta_time: float", "bool", "return False")
+    assert (game / "gamemodel.py").read_text() == (
+        "class GameModel:\n"
+        "\n"
+        "    def __init__(self):\n"
+        "        pass\n"
+        "\n"
+        "    def reset(self):\n"
+        "        pass\n"
+        "\n"
+        "    def tick(self, delta_time: float) -> bool:\n"
+        "        return False\n"
+    )
+
+
+# ---------------------------------------------------------------- events
+
+
+def test_key_bindings_in_course_style(game):
+    edit(game, cw.add_game_object, "Player", x=0, y=0)
+    edit(game, cw.add_binding, "on_key_press", "LEFT", "player.move_left")
+    edit(game, cw.add_binding, "on_key_press", "ESCAPE", "reset")
+
+    controller = (game / "gamecontroller.py").read_text()
+    assert (
+        "    def on_key_press(self, symbol: int, modifiers: int):\n"
+        "        if symbol == arcade.key.LEFT:\n"
+        "            self.my_model.player.move_left()\n"
+        "            self.my_view.refresh()\n"
+        "        elif symbol == arcade.key.ESCAPE:\n"
+        "            self.my_model.reset()\n"
+        "            self.my_view.refresh()\n"
+    ) in controller
+    assert "    def move_left(self):\n        pass\n" in (game / "player.py").read_text()
+    assert "    def reset(self):\n        pass\n" in (game / "gamemodel.py").read_text()
+
+    project = analyze(game)
+    branches = project.handlers["on_key_press"].branches
+    assert [(b.key, b.model_calls) for b in branches] == [("LEFT", ["player.move_left"]), ("ESCAPE", ["reset"])]
+    assert no_problems(project) == []
+
+
+def test_binding_an_existing_key_adds_the_call_before_refresh(teller):
+    edit(teller, cw.add_binding, "on_key_press", "ESCAPE", "increment")
+    edit(teller, cw.add_binding, "on_key_press", "ESCAPE", "increment")  # twice: no duplicate
+    branches = analyze(teller).handlers["on_key_press"].branches
+    assert branches[0].model_calls == ["reset", "increment"]
+
+
+def test_new_branch_goes_before_else(tmp_path):
+    shutil.copytree(FIXTURES / "cirkel_teller", tmp_path / "c")
+    edit(tmp_path / "c", cw.add_binding, "on_key_press", "UP", "increment")
+    branches = analyze(tmp_path / "c").handlers["on_key_press"].branches
+    assert [(b.kind, b.key) for b in branches] == [("if", "ESCAPE"), ("elif", "UP"), ("else", None)]
+
+
+def test_mouse_and_update_bindings(game):
+    edit(game, cw.add_binding, "on_mouse_press", "MOUSE_BUTTON_LEFT", "click")
+    edit(game, cw.add_binding, "on_update", None, "tick")
+
+    controller = (game / "gamecontroller.py").read_text()
+    assert (
+        "    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int):\n"
+        "        if button == arcade.MOUSE_BUTTON_LEFT:\n"
+        "            self.my_model.click()\n"
+        "            self.my_view.refresh()\n"
+        "\n"
+        "    def on_update(self, delta_time: float):\n"
+        "        if self.my_model.tick(delta_time):\n"
+        "            self.my_view.refresh()\n"
+    ) in controller
+    assert "    def tick(self, delta_time: float) -> bool:\n        return False\n" in (game / "gamemodel.py").read_text()
+
+
+def test_remove_bindings(game):
+    edit(game, cw.add_binding, "on_key_press", "LEFT", "left")
+    edit(game, cw.add_binding, "on_key_press", "RIGHT", "right")
+    edit(game, cw.add_binding, "on_update", None, "tick")
+
+    edit(game, cw.remove_binding, "on_key_press", "LEFT", "left")
+    branches = analyze(game).handlers["on_key_press"].branches
+    assert [(b.kind, b.key) for b in branches] == [("if", "RIGHT")]
+
+    edit(game, cw.remove_binding, "on_key_press", "RIGHT", "right")
+    edit(game, cw.remove_binding, "on_update", None, "tick")
+    project = analyze(game)
+    assert "on_key_press" not in project.handlers and "on_update" not in project.handlers
+    assert "left" in project.classes["GameModel"].methods  # model methods are student work: kept
+
+
+def test_bad_triggers(game):
+    with pytest.raises(cw.EditError, match="key name"):
+        edit(game, cw.add_binding, "on_key_press", "esc", "reset")
+    with pytest.raises(cw.EditError, match="cannot bind"):
+        edit(game, cw.add_binding, "on_draw", None, "reset")
+    with pytest.raises(cw.EditError, match="can follow"):
+        edit(game, cw.add_binding, "on_key_press", "UP", "nothing.here")
+
+
+def test_edits_keep_student_comments(teller):
+    view = teller / "hoofdview.py"
+    view.write_text(view.read_text().replace(
+        "        cirkelview.center_x = 200\n",
+        "        # the big circle, centred\n        cirkelview.center_x = 200  # middle\n"))
+    edit(teller, cw.move_subview, analyze(teller).placements[0], 210, 190)
+    text = view.read_text()
+    assert "        # the big circle, centred\n        cirkelview.center_x = 210  # middle\n" in text
