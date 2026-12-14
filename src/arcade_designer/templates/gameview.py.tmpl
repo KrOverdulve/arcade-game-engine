@@ -1,0 +1,19 @@
+import arcade
+
+from gamemodel import GameModel
+
+
+class GameView:
+    model: GameModel
+    sprites: arcade.SpriteList
+
+    def __init__(self, model: GameModel):
+        self.model = model
+        self.sprites = arcade.SpriteList()
+
+    def refresh(self):
+        for s in self.sprites:
+            s.refresh()
+
+    def draw(self):
+        self.sprites.draw()

@@ -1,0 +1,23 @@
+import arcade
+from PIL import Image, ImageDraw
+
+from $module import $name
+
+
+class ${name}View(arcade.Sprite):
+    model: $name
+    sprite_width: int
+    sprite_height: int
+
+    def __init__(self, model: $name, width: int = $width, height: int = $height):
+        super().__init__(width=width, height=height)
+        self.model = model
+        self.sprite_width = width
+        self.sprite_height = height
+        self.refresh()
+
+    def refresh(self):
+        image = Image.new("RGBA", (self.sprite_width, self.sprite_height), (255, 255, 255, 0))
+        draw = ImageDraw.Draw(image)
+
+        self.texture = arcade.Texture(image)

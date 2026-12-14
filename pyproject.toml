@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arcade-designer"
+version = "0.1.0"
+description = "Visual designer that writes MVC code for Python Arcade, following the Arcade method"
+requires-python = ">=3.13"
+dependencies = [
+    "arcade==4.0.0.dev7",
+    "libcst>=1.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+arcade-designer = "arcade_designer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+arcade_designer = ["templates/*.tmpl", "data/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
