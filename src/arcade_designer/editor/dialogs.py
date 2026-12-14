@@ -4,8 +4,8 @@ import keyword
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
-                               QPushButton, QSpinBox, QWidget, QHBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QPushButton, QSpinBox, QWidget)
 
 from .. import naming
 from ..analyzer import Project, Role
@@ -166,8 +166,14 @@ EVENTS = {
     "Key released": "on_key_release",
     "Mouse button pressed": "on_mouse_press",
     "Mouse button released": "on_mouse_release",
+    "Mouse moved": "on_mouse_motion",
+    "Mouse dragged": "on_mouse_drag",
     "Every frame (on_update)": "on_update",
 }
+ANY_BUTTON = "(any button)"
+KEY_EVENTS = ("on_key_press", "on_key_release")
+BUTTON_EVENTS = ("on_mouse_press", "on_mouse_release", "on_mouse_drag")
+POSITION_EVENTS = ("on_mouse_press", "on_mouse_release", "on_mouse_motion", "on_mouse_drag")
 
 
 def model_call_paths(project: Project, depth: int = 2) -> list[str]:
@@ -210,6 +216,8 @@ class BindingDialog(_Dialog):
         row.addWidget(self.capture)
         self.button = QComboBox()
         self.button.addItems(MOUSE_BUTTONS)
+        self.position = QCheckBox("Pass the mouse position (x, y) to the method")
+        self.position.setToolTip("x and y are pixels. Rule 3: converting pixels to model units belongs in the view.")
         self.method = QComboBox()
         self.method.setEditable(True)
         self.method.addItems(model_call_paths(project))
@@ -221,11 +229,13 @@ class BindingDialog(_Dialog):
         self.form.addRow("When", self.event)
         self.form.addRow("Key", key_row)
         self.form.addRow("Mouse button", self.button)
+        self.form.addRow("", self.position)
         self.form.addRow("Call on the model", self.method)
         self.form.addRow(self.hint)
         self.event.currentTextChanged.connect(self._event_changed)
         self.key.currentTextChanged.connect(self.validate)
         self.method.currentTextChanged.connect(self.validate)
+        self.position.toggled.connect(self.validate)
         self.finish_layout()
         self._event_changed()
 
@@ -235,8 +245,14 @@ class BindingDialog(_Dialog):
 
     def _event_changed(self) -> None:
         handler = self.handler
-        self.form.setRowVisible(1, handler in ("on_key_press", "on_key_release"))
-        self.form.setRowVisible(2, handler in ("on_mouse_press", "on_mouse_release"))
+        self.form.setRowVisible(1, handler in KEY_EVENTS)
+        self.form.setRowVisible(2, handler in BUTTON_EVENTS)
+        self.form.setRowVisible(3, handler in POSITION_EVENTS)
+        has_any = self.button.findText(ANY_BUTTON) >= 0
+        if handler == "on_mouse_drag" and not has_any:
+            self.button.addItem(ANY_BUTTON)
+        elif handler != "on_mouse_drag" and has_any:
+            self.button.removeItem(self.button.findText(ANY_BUTTON))
         self.validate()
 
     def _capture_toggled(self, on: bool) -> None:
@@ -257,7 +273,7 @@ class BindingDialog(_Dialog):
 
     def problem(self) -> str | None:
         handler = self.handler
-        if handler in ("on_key_press", "on_key_release") and self.key.currentText() not in key_names():
+        if handler in KEY_EVENTS and self.key.currentText() not in key_names():
             return f"{self.key.currentText()!r} is not an arcade key."
         path = self.method.currentText().strip()
         if not path:
@@ -270,19 +286,21 @@ class BindingDialog(_Dialog):
         elif handler == "on_update":
             self.hint.setText(f"Creates {parts[-1]}(self, delta_time: float) -> bool in the model: "
                               "return True when something changed, so the view refreshes.")
+        elif handler in POSITION_EVENTS and self.position.isChecked():
+            self.hint.setText(f"Creates a new method {parts[-1]}(x, y) in the model for you to fill in.")
         else:
             self.hint.setText(f"Creates a new method {parts[-1]}() in the model for you to fill in.")
         return None
 
-    def values(self) -> tuple[str, str | None, str]:
+    def values(self) -> tuple[str, str | None, str, bool]:
         handler = self.handler
-        if handler in ("on_key_press", "on_key_release"):
+        trigger = None
+        if handler in KEY_EVENTS:
             trigger = self.key.currentText()
-        elif handler in ("on_mouse_press", "on_mouse_release"):
+        elif handler in BUTTON_EVENTS and self.button.currentText() != ANY_BUTTON:
             trigger = self.button.currentText()
-        else:
-            trigger = None
-        return handler, trigger, self.method.currentText().strip()
+        pass_position = handler in POSITION_EVENTS and self.position.isChecked()
+        return handler, trigger, self.method.currentText().strip(), pass_position
 
 
 def _spin(value: int) -> QSpinBox:

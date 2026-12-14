@@ -150,7 +150,7 @@ class Branch:
 
     @property
     def mouse_button(self) -> str | None:
-        match = re.fullmatch(r"\w+\s*==\s*arcade\.(MOUSE_BUTTON_\w+)", self.condition or "")
+        match = re.fullmatch(r"\w+\s*(?:==|&)\s*arcade\.(MOUSE_BUTTON_\w+)", self.condition or "")
         return match.group(1) if match else None
 
 

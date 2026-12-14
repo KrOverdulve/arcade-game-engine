@@ -160,14 +160,23 @@ def test_binding_dialog(qapp, tmp_path):
     dialog.key.setCurrentText("SPACE")
     dialog.method.setCurrentText("player.jump")
     assert dialog.problem() is None and "existing" in dialog.hint.text()
-    assert dialog.values() == ("on_key_press", "SPACE", "player.jump")
+    assert dialog.values() == ("on_key_press", "SPACE", "player.jump", False)
     dialog.key.setCurrentText("NOPE")
     assert "not an arcade key" in dialog.problem()
 
     dialog.event.setCurrentText("Every frame (on_update)")
     dialog.method.setCurrentText("tick")
     assert dialog.problem() is None and "delta_time" in dialog.hint.text()
-    assert dialog.values() == ("on_update", None, "tick")
+    assert dialog.values() == ("on_update", None, "tick", False)
+
+    dialog.event.setCurrentText("Mouse dragged")
+    dialog.button.setCurrentText("(any button)")
+    dialog.position.setChecked(True)
+    dialog.method.setCurrentText("player.drag_to")
+    assert "drag_to(x, y)" in dialog.hint.text()
+    assert dialog.values() == ("on_mouse_drag", None, "player.drag_to", True)
+    dialog.event.setCurrentText("Key pressed")
+    assert dialog.button.findText("(any button)") == -1
 
     window.run_edit(cw.add_binding, "on_key_press", "SPACE", "player.jump")
     assert window.events.table.rowCount() == 1

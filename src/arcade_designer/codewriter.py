@@ -633,42 +633,83 @@ HANDLER_PARAMS = {
     "on_key_release": "symbol: int, modifiers: int",
     "on_mouse_press": "x: int, y: int, button: int, modifiers: int",
     "on_mouse_release": "x: int, y: int, button: int, modifiers: int",
+    "on_mouse_motion": "x: int, y: int, dx: int, dy: int",
+    "on_mouse_drag": "x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int",
     "on_update": "delta_time: float",
 }
+MOUSE_HANDLERS = ("on_mouse_press", "on_mouse_release", "on_mouse_motion", "on_mouse_drag")
+REFRESH = "self.my_view.refresh()"
 
 
 def _condition(handler: str, trigger: str | None) -> str | None:
+    """The if-test for a trigger, or None when the handler's code always runs."""
     if handler in ("on_key_press", "on_key_release"):
         if not trigger or not re.fullmatch(r"[A-Z][A-Z0-9_]*", trigger):
             raise EditError(f"{trigger!r} is not a key name such as ESCAPE or UP.")
         return f"symbol == arcade.key.{trigger}"
-    if handler in ("on_mouse_press", "on_mouse_release"):
+    if handler in ("on_mouse_press", "on_mouse_release", "on_mouse_drag"):
+        if trigger is None and handler == "on_mouse_drag":
+            return None  # dragging with any button
         if not trigger or not re.fullmatch(r"MOUSE_BUTTON_[A-Z]+", trigger):
             raise EditError(f"{trigger!r} is not a mouse button such as MOUSE_BUTTON_LEFT.")
-        return f"button == arcade.{trigger}"
-    if handler == "on_update":
+        # on_mouse_drag gets all pressed buttons together: test one with &.
+        operator = "&" if handler == "on_mouse_drag" else "=="
+        name = "buttons" if handler == "on_mouse_drag" else "button"
+        return f"{name} {operator} arcade.{trigger}"
+    if handler in ("on_update", "on_mouse_motion"):
+        if trigger is not None:
+            raise EditError(f"{handler} has no trigger.")
         return None
     raise EditError(f"The designer cannot bind events to {handler}.")
 
 
-def add_binding(changes: ChangeSet, project: Project, handler: str, trigger: str | None, model_call: str) -> None:
+def _call_arguments(handler: str, pass_position: bool) -> str:
+    if handler == "on_update":
+        return "delta_time"
+    if pass_position:
+        if handler not in MOUSE_HANDLERS:
+            raise EditError("Only mouse events have a position to pass on.")
+        return "x, y"
+    return ""
+
+
+def _calls_model(module: cst.Module, statement: cst.CSTNode, model_call: str) -> bool:
+    """``self.my_model.<model_call>(...)`` as a statement of its own, whatever the arguments."""
+    small = _small(statement)
+    return (isinstance(small, cst.Expr) and isinstance(small.value, cst.Call)
+            and _code(module, small.value.func) == f"self.my_model.{model_call}")
+
+
+def add_binding(
+    changes: ChangeSet,
+    project: Project,
+    handler: str,
+    trigger: str | None,
+    model_call: str,
+    pass_position: bool = False,
+) -> None:
     """Bind an event to a model method, creating the method stub when it does not exist yet.
 
-    ``handler`` is e.g. ``on_key_press``, ``trigger`` a key (``ESCAPE``), a mouse
-    button (``MOUSE_BUTTON_LEFT``) or None for ``on_update``; ``model_call`` is a
-    method of the main model (``reset``) or of one of its objects (``player.move_left``).
+    ``handler`` is e.g. ``on_key_press``; ``trigger`` a key (``ESCAPE``), a mouse
+    button (``MOUSE_BUTTON_LEFT``) or None for events without one (``on_update``,
+    ``on_mouse_motion``); ``model_call`` a method of the main model (``reset``) or
+    of one of its objects (``player.move_left``). With ``pass_position`` a mouse
+    event passes ``x, y`` to the model method.
     """
     condition = _condition(handler, trigger)
+    arguments = _call_arguments(handler, pass_position)
     if project.controller is None:
         raise EditError("No controller found.")
     target, method = resolve_model_call(project, model_call)
     if method not in target.methods:
         if handler == "on_update":
             add_method(changes, project, target.name, method, "delta_time: float", "bool", "return False")
+        elif arguments:
+            add_method(changes, project, target.name, method, "x: int, y: int")
         else:
             add_method(changes, project, target.name, method)
 
-    call = f"self.my_model.{model_call}()"
+    call = f"self.my_model.{model_call}({arguments})"
 
     def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
         function = _find_method(cls, handler)
@@ -680,32 +721,41 @@ def add_binding(changes: ChangeSet, project: Project, handler: str, trigger: str
             function = _find_method(cls, handler)
 
         statements = [] if _is_pass_only(function.body) else list(function.body.body)
-        if condition is None:  # on_update: if self.my_model.tick(delta_time): refresh
-            update_call = f"self.my_model.{model_call}(delta_time)"
-            if any(update_call in _code(module, s) for s in statements):
+        if handler == "on_update":  # if self.my_model.tick(delta_time): refresh (course 7.7)
+            if any(f"self.my_model.{model_call}(" in _code(module, s) for s in statements):
                 return module
-            statements.append(_statement(f"if {update_call}:\n    self.my_view.refresh()"))
+            statements.append(_statement(f"if {call}:\n    {REFRESH}"))
+            return module.deep_replace(function, _set_body(function, statements))
+
+        if condition is None:  # always runs: the call goes before the final refresh
+            if any(_calls_model(module, s, model_call) for s in statements):
+                return module
+            refresh_at = next((i for i in range(len(statements) - 1, -1, -1)
+                               if _code(module, statements[i]) == REFRESH), None)
+            if refresh_at is None:
+                statements += [_statement(call), _statement(REFRESH)]
+            else:
+                statements.insert(refresh_at, _statement(call))
             return module.deep_replace(function, _set_body(function, statements))
 
         chain = next((s for s in statements if isinstance(s, cst.If) and _is_trigger_chain(module, s)), None)
         if chain is None:
-            statements.insert(0, _statement(f"if {condition}:\n    {call}\n    self.my_view.refresh()"))
+            statements.insert(0, _statement(f"if {condition}:\n    {call}\n    {REFRESH}"))
             return module.deep_replace(function, _set_body(function, statements))
 
         node: cst.If = chain
         while True:
             if _normalise(_code(module, node.test)) == _normalise(condition):
                 branch = list(node.body.body)
-                if any(_code(module, s) == call for s in branch):
+                if any(_calls_model(module, s, model_call) for s in branch):
                     return module
-                refresh_at = next((i for i, s in enumerate(branch) if _code(module, s) == "self.my_view.refresh()"),
-                                  len(branch))
+                refresh_at = next((i for i, s in enumerate(branch) if _code(module, s) == REFRESH), len(branch))
                 branch.insert(refresh_at, _statement(call))
                 return module.deep_replace(node, _set_body(node, branch))
             if not isinstance(node.orelse, cst.If):
                 break
             node = node.orelse
-        new_branch = cst.parse_statement(f"if {condition}:\n    {call}\n    self.my_view.refresh()\n")
+        new_branch = cst.parse_statement(f"if {condition}:\n    {call}\n    {REFRESH}\n")
         return module.deep_replace(node, node.with_changes(orelse=new_branch.with_changes(orelse=node.orelse)))
 
     _edit_class(changes, _class(project, project.controller), edit)
@@ -716,11 +766,11 @@ def _normalise(code: str) -> str:
 
 
 def _is_trigger_chain(module: cst.Module, node: cst.If) -> bool:
-    return bool(re.fullmatch(r"(symbol|button)==arcade\..+", _normalise(_code(module, node.test))))
+    return bool(re.fullmatch(r"(symbol==|button==|buttons&)arcade\..+", _normalise(_code(module, node.test))))
 
 
 def remove_binding(changes: ChangeSet, project: Project, handler: str, trigger: str | None, model_call: str) -> None:
-    """Undo :func:`add_binding`. Empty branches disappear; the model method stays."""
+    """Undo :func:`add_binding`. Empty branches and handlers disappear; the model method stays."""
     condition = _condition(handler, trigger)
     if project.controller is None:
         raise EditError("No controller found.")
@@ -731,14 +781,22 @@ def remove_binding(changes: ChangeSet, project: Project, handler: str, trigger: 
             raise EditError(f"The controller has no {handler}.")
         statements = list(function.body.body)
 
-        if condition is None:
-            update_call = f"self.my_model.{model_call}(delta_time)"
-            kept = [s for s in statements if not (isinstance(s, cst.If) and _code(module, s.test) == update_call)]
+        if handler == "on_update":
+            prefix = f"self.my_model.{model_call}("
+            kept = [s for s in statements
+                    if not (isinstance(s, cst.If) and _code(module, s.test).startswith(prefix))]
             if len(kept) == len(statements):
                 raise EditError(f"{handler} does not call {model_call}.")
             return _replace_or_drop(module, cls, function, kept)
 
-        call = f"self.my_model.{model_call}()"
+        if condition is None:
+            kept = [s for s in statements if not _calls_model(module, s, model_call)]
+            if len(kept) == len(statements):
+                raise EditError(f"{handler} does not call {model_call}.")
+            if all(_code(module, s) == REFRESH for s in kept):
+                kept = []
+            return _replace_or_drop(module, cls, function, kept)
+
         for index, statement in enumerate(statements):
             if not (isinstance(statement, cst.If) and _is_trigger_chain(module, statement)):
                 continue
@@ -746,10 +804,10 @@ def remove_binding(changes: ChangeSet, project: Project, handler: str, trigger: 
             for position, (test, body) in enumerate(branches):
                 if test is None or _normalise(_code(module, test)) != _normalise(condition):
                     continue
-                kept = [s for s in body.body if _code(module, s) != call]
+                kept = [s for s in body.body if not _calls_model(module, s, model_call)]
                 if len(kept) == len(body.body):
                     raise EditError(f"{trigger} does not call {model_call}.")
-                if all(_code(module, s) == "self.my_view.refresh()" for s in kept):
+                if all(_code(module, s) == REFRESH for s in kept):
                     del branches[position]
                 else:
                     branches[position] = (test, body.with_changes(body=tuple(kept)))
@@ -758,6 +816,8 @@ def remove_binding(changes: ChangeSet, project: Project, handler: str, trigger: 
                     del statements[index]
                 else:
                     statements[index] = rebuilt
+                if all(_code(module, s) == REFRESH for s in statements):
+                    statements = []
                 return _replace_or_drop(module, cls, function, statements)
         raise EditError(f"{trigger} is not bound in {handler}.")
 

@@ -343,7 +343,7 @@ class EventsPanel(QWidget):
         buttons.addWidget(remove)
         buttons.addStretch()
         layout.addLayout(buttons)
-        self.rows: list[tuple[str, str | None, str | None, int, str]] = []  # handler, trigger, call, line, label
+        self.rows: list[tuple[str, str | None, str | None, int, str, str]] = []  # + label, branch kind
 
     def show_project(self, project: Project) -> None:
         self.rows = []
@@ -360,9 +360,9 @@ class EventsPanel(QWidget):
                 if branch.kind == "always" and not branch.model_calls:
                     continue  # e.g. a refresh after the if-chain: nothing to show
                 for call in branch.model_calls or [None]:
-                    self.rows.append((handler.name, trigger, call, branch.line, label))
+                    self.rows.append((handler.name, trigger, call, branch.line, label, branch.kind))
         self.table.setRowCount(len(self.rows))
-        for row, (handler, _trigger, call, _line, label) in enumerate(self.rows):
+        for row, (handler, _trigger, call, _line, label, _kind) in enumerate(self.rows):
             for column, text in enumerate((handler, label, f"{call}()" if call else "-")):
                 self.table.setItem(row, column, QTableWidgetItem(text))
         self._controller_file = project.classes[project.controller].file if project.controller else None
@@ -375,10 +375,10 @@ class EventsPanel(QWidget):
         rows = {index.row() for index in self.table.selectedIndexes()}
         if len(rows) != 1:
             return
-        handler, trigger, call, _line, _label = self.rows[rows.pop()]
+        handler, trigger, call, _line, _label, kind = self.rows[rows.pop()]
         if call is None:
             return
-        if handler == "on_update":
+        if handler == "on_update" or (kind == "always" and handler in ("on_mouse_motion", "on_mouse_drag")):
             self.editor.run_edit(cw.remove_binding, handler, None, call)
         elif trigger is not None:
             self.editor.run_edit(cw.remove_binding, handler, trigger, call)

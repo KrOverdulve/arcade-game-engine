@@ -323,3 +323,47 @@ def test_edits_keep_student_comments(teller):
     edit(teller, cw.move_subview, analyze(teller).placements[0], 210, 190)
     text = view.read_text()
     assert "        # the big circle, centred\n        cirkelview.center_x = 210  # middle\n" in text
+
+
+def test_mouse_motion_passes_position_to_the_model(game):
+    edit(game, cw.add_game_object, "Walker", x=0, y=0)
+    edit(game, cw.add_binding, "on_mouse_motion", None, "walker.follow", pass_position=True)
+    edit(game, cw.add_binding, "on_mouse_motion", None, "walker.follow", pass_position=True)  # no duplicate
+
+    assert (
+        "    def on_mouse_motion(self, x: int, y: int, dx: int, dy: int):\n"
+        "        self.my_model.walker.follow(x, y)\n"
+        "        self.my_view.refresh()\n"
+    ) in (game / "gamecontroller.py").read_text()
+    assert "    def follow(self, x: int, y: int):\n        pass\n" in (game / "walker.py").read_text()
+
+    [branch] = analyze(game).handlers["on_mouse_motion"].branches
+    assert (branch.kind, branch.model_calls) == ("always", ["walker.follow"])
+
+    edit(game, cw.remove_binding, "on_mouse_motion", None, "walker.follow")
+    assert "on_mouse_motion" not in analyze(game).handlers
+
+
+def test_mouse_drag_with_and_without_button(game):
+    edit(game, cw.add_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "paint", pass_position=True)
+    edit(game, cw.add_binding, "on_mouse_drag", None, "drag")
+    controller = (game / "gamecontroller.py").read_text()
+    assert (
+        "    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int):\n"
+        "        if buttons & arcade.MOUSE_BUTTON_LEFT:\n"
+        "            self.my_model.paint(x, y)\n"
+        "            self.my_view.refresh()\n"
+        "        self.my_model.drag()\n"
+        "        self.my_view.refresh()\n"
+    ) in controller
+    branches = analyze(game).handlers["on_mouse_drag"].branches
+    assert [(b.mouse_button, b.model_calls) for b in branches] == [("MOUSE_BUTTON_LEFT", ["paint"]), (None, ["drag"])]
+
+    edit(game, cw.remove_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "paint")
+    edit(game, cw.remove_binding, "on_mouse_drag", None, "drag")
+    assert "on_mouse_drag" not in analyze(game).handlers
+
+
+def test_position_only_for_mouse_events(game):
+    with pytest.raises(cw.EditError, match="Only mouse events"):
+        edit(game, cw.add_binding, "on_key_press", "UP", "up", pass_position=True)

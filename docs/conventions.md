@@ -83,8 +83,23 @@ def on_key_press(self, symbol: int, modifiers: int):
     self.my_view.refresh()
 ```
 
-Recognised conditions: `symbol == arcade.key.X` and `button == arcade.MOUSE_BUTTON_X`.
-Other conditions are shown as text. `on_update` follows the course (7.7):
+Recognised conditions: `symbol == arcade.key.X`, `button == arcade.MOUSE_BUTTON_X` and,
+in `on_mouse_drag`, `buttons & arcade.MOUSE_BUTTON_X`. Other conditions are shown as text.
+
+Mouse movement has no condition: the call runs every time, before one refresh at the end.
+Mouse events can pass `x, y` to the model; those are pixels, so by rule 3 a strict design
+converts them in the view first (the designer leaves that choice to the student):
+
+```python
+def on_mouse_motion(self, x: int, y: int, dx: int, dy: int):
+    self.my_model.walker.follow(x, y)
+    self.my_view.refresh()
+```
+
+A binding to a method that does not exist yet creates a stub in the model: `def name(self):
+pass`, `def name(self, x: int, y: int): pass` with the mouse position, or
+`def tick(self, delta_time: float) -> bool: return False` for `on_update`. Removing a binding
+never removes the method: it may hold the student's work. `on_update` follows the course (7.7):
 
 ```python
 def on_update(self, delta_time: float):
