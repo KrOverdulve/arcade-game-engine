@@ -489,12 +489,14 @@ class MainWindow(QMainWindow):
     # ================================================================== code and running
 
     def open_code(self, path: Path, line: int | None = None) -> None:
-        open_in_editor(Path(path), line)
+        """Open a file of the game in PyCharm, inside the PyCharm project of the game's folder."""
+        if self.folder is not None:
+            open_in_editor(self.folder, Path(path), line)
 
     def open_project_in_editor(self) -> None:
-        if self.project is not None:
-            target = self.project.main_file or self.folder
-            open_in_editor(Path(target))
+        if self.folder is not None:
+            main = self.project.main_file if self.project is not None else None
+            open_in_editor(self.folder, Path(main) if main else None)
 
     def run_game(self) -> None:
         if self.project is None or self.project.main_file is None:

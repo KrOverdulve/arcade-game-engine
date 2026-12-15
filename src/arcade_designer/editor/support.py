@@ -145,11 +145,25 @@ def find_pycharm() -> list[str] | None:
     return None
 
 
-def open_in_editor(path: Path, line: int | None = None) -> None:
-    """Open a file in PyCharm at a line; fall back to the system's default application."""
+def pycharm_arguments(project: Path, path: Path | None = None, line: int | None = None) -> list[str]:
+    """PyCharm's arguments to open ``project`` as a project, then ``path`` at ``line`` inside it.
+
+    PyCharm opens a folder as a project (and creates its .idea the first time); a file
+    given after it opens in that project's window, not in whatever project is in front.
+    """
+    arguments = [str(project)]
+    if path is not None and Path(path) != Path(project):
+        arguments += (["--line", str(line)] if line else []) + [str(path)]
+    return arguments
+
+
+def open_in_editor(project: Path, path: Path | None = None, line: int | None = None) -> None:
+    """Open the game's folder as a PyCharm project, and a file of it at a line.
+
+    Without PyCharm the file (or the folder) opens in the system's default application.
+    """
     command = find_pycharm()
     if command:
-        arguments = ["--line", str(line)] if line else []
-        subprocess.Popen([*command, *arguments, str(path)])
+        subprocess.Popen([*command, *pycharm_arguments(project, path, line)])
     else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path or project)))

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QFileDialog, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QFileDialog, QFormLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
                                QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -123,6 +123,16 @@ class HierarchyPanel(QTreeWidget):
 # ====================================================================== properties
 
 
+WINDOW_SWITCH_HELP = {
+    "resizable": "The player can make the window bigger or smaller.",
+    "fullscreen": "The game fills the whole screen.",
+    "center_window": "The window opens in the middle of the screen.",
+    "vsync": "Draw in step with the screen, which avoids tearing but limits the frame rate.",
+    "antialiasing": "Smooth the edges of shapes.",
+    "pixel_perfect": "Ignore the screen's scaling: one game pixel is one screen pixel (the window may look smaller).",
+}
+
+
 class PropertiesPanel(QScrollArea):
     def __init__(self, editor: "MainWindow"):
         super().__init__()
@@ -185,8 +195,20 @@ class PropertiesPanel(QScrollArea):
         swatch.clicked.connect(lambda: self._choose_background(color))
         form.addRow("Background", swatch)
 
+        for name, default in cw.WINDOW_SWITCHES.items():
+            code = window.options.get(name)
+            box = QCheckBox()
+            box.setToolTip(WINDOW_SWITCH_HELP[name])
+            if code is None or code in ("True", "False"):
+                box.setChecked(default if code is None else code == "True")
+                box.toggled.connect(lambda on, name=name: self._set_window(options={name: on}))
+            else:  # computed in code, e.g. resizable=RESIZABLE
+                box.setEnabled(False)
+                box.setToolTip(f"{name}={code} is computed in the code: change it there.")
+            form.addRow(name, box)
         for name, value in window.options.items():
-            form.addRow(name, QLabel(value))
+            if name not in cw.WINDOW_SWITCHES:
+                form.addRow(name, QLabel(value))
         layout.addWidget(_open_button(self.editor, project.classes[project.controller].file, window.line))
 
     def _set_window(self, **values) -> None:

@@ -31,3 +31,12 @@ def test_install_into_found_config_folders(tmp_path, monkeypatch):
     written = pycharm.install_tool(folders)
     assert all(p.read_text() == pycharm.tool_xml() for p in written)
     assert not (root / "IntelliJIdea2025.2" / "tools").exists()
+
+
+def test_files_open_inside_the_game_folder_project(tmp_path):
+    from arcade_designer.editor.support import pycharm_arguments
+
+    main = tmp_path / "gamecontroller.py"
+    assert pycharm_arguments(tmp_path) == [str(tmp_path)]
+    assert pycharm_arguments(tmp_path, main) == [str(tmp_path), str(main)]
+    assert pycharm_arguments(tmp_path, main, 12) == [str(tmp_path), "--line", "12", str(main)]

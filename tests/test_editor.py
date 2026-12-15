@@ -318,3 +318,19 @@ def test_drag_shapes_on_the_canvas(qapp, tmp_path):
     wait_for_preview(window)
     assert "ship_view.center_x = 420" in (tmp_path / "gameview.py").read_text()
     window.close()
+
+
+def test_window_switches_are_checkboxes(qapp, tmp_path):
+    from PySide6.QtWidgets import QCheckBox
+
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    from arcade_designer.editor.panels import WINDOW, WINDOW_SWITCH_HELP
+    window.select(WINDOW)
+    boxes = {b.toolTip(): b for b in window.properties.widget().findChildren(QCheckBox)}
+    resizable = boxes[WINDOW_SWITCH_HELP["resizable"]]
+    assert resizable.isChecked() and resizable.isEnabled()
+    assert boxes[WINDOW_SWITCH_HELP["antialiasing"]].isChecked()  # arcade's default
+    resizable.setChecked(False)
+    assert "resizable" not in (tmp_path / "gamecontroller.py").read_text()
+    window.close()

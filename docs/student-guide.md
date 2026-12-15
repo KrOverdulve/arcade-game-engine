@@ -136,7 +136,9 @@ You can also run it from PyCharm as always.
   asks before it deletes a file.
 * A sprite whose position you compute in code (for example in a loop, or `width / 2`)
   shows a 🔒 and cannot be dragged: change it in the code.
-* **Open in PyCharm** buttons and double-clicks on issues jump to the right line.
+* **Open in PyCharm** buttons and double-clicks on issues jump to the right line. PyCharm
+  opens your game's folder as a project (the first time it makes one for it), and the file
+  inside that project.
 
 ## 10. Issues
 

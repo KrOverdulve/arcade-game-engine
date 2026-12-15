@@ -179,6 +179,15 @@ def test_set_window(teller):
     assert window.options == {"resizable": "True", "pixel_perfect": "True"}
 
 
+def test_window_switches(teller):
+    edit(teller, cw.set_window, options={"resizable": False, "fullscreen": True, "antialiasing": False})
+    assert analyze(teller).window.options == {"pixel_perfect": "True", "fullscreen": "True", "antialiasing": "False"}
+    edit(teller, cw.set_window, options={"fullscreen": False, "antialiasing": True})  # back to arcade's default
+    assert analyze(teller).window.options == {"pixel_perfect": "True"}
+    with pytest.raises(cw.EditError, match="not a window setting"):
+        edit(teller, cw.set_window, options={"title": True})
+
+
 # ---------------------------------------------------------------- properties and methods
 
 

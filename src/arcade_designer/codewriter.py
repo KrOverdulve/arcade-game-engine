@@ -216,13 +216,19 @@ def set_window(
     height: int | None = None,
     title: str | None = None,
     background: str | None = None,
+    options: dict[str, bool] | None = None,
 ) -> None:
     """Change the arguments of ``super().__init__(...)`` and the background colour.
 
     ``background`` is an expression such as ``arcade.color.YELLOW`` or ``(30, 30, 60)``.
+    ``options`` switches window settings on or off (``{"resizable": True}``); a setting
+    that becomes arcade's default disappears from the code.
     """
     if project.controller is None:
         raise EditError("No controller found.")
+    for name in options or {}:
+        if name not in WINDOW_SWITCHES:
+            raise EditError(f"{name} is not a window setting the designer can switch.")
     values: dict[str, str] = {}
     if width is not None:
         values["width"] = str(int(width))
@@ -247,7 +253,13 @@ def set_window(
             function = _code(module, call.func)
             if function == "super().__init__":
                 super_index = index
-                statements[index] = statement.with_changes(body=[small.with_changes(value=_set_window_args(call, values))])
+                call = _set_window_args(call, values)
+                if options:
+                    args = list(call.args)
+                    for name, on in options.items():
+                        args = _set_keyword(args, name, None if on == WINDOW_SWITCHES[name] else str(bool(on)))
+                    call = call.with_changes(args=_fix_commas(args))
+                statements[index] = statement.with_changes(body=[small.with_changes(value=call)])
             elif function == "arcade.set_background_color" and background is not None:
                 new_call = call.with_changes(args=[cst.Arg(cst.parse_expression(background))])
                 statements[index] = statement.with_changes(body=[small.with_changes(value=new_call)])
@@ -265,6 +277,17 @@ def _quote(text: str) -> str:
     if "\n" in text:
         raise EditError("The title must be on one line.")
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# arcade.Window settings that are on or off, with arcade's default.
+WINDOW_SWITCHES = {
+    "resizable": False,
+    "fullscreen": False,
+    "center_window": False,
+    "vsync": False,
+    "antialiasing": True,
+    "pixel_perfect": False,
+}
 
 
 def _set_window_args(call: cst.Call, values: dict[str, str]) -> cst.Call:
