@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+app = ["pyinstaller>=6.10"]  # packaging/build_app.py: the standalone app
 
 [project.scripts]
 arcade-designer = "arcade_designer.cli:main"

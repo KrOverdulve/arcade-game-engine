@@ -9,7 +9,6 @@ window opens.
 import json
 import re
 import subprocess
-import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -104,8 +103,12 @@ def run_preview(
 
     model = project.classes[project.main_model]
     view = project.classes[project.main_view]
+    python = python or _designer_python()
+    if python is None:
+        from .environment import NO_PYTHON
+        return Preview(output=output, error=PreviewError("NoPython", NO_PYTHON, None, None))
     command = [
-        python or sys.executable, "-I", "-B", str(WORKER), str(project.folder.resolve()), str(output),
+        python, "-I", "-B", str(WORKER), str(project.folder.resolve()), str(output),
         model.file.stem, model.name, view.file.stem, view.name,
     ]
     started = time.perf_counter()
@@ -140,6 +143,11 @@ def run_preview(
     return preview
 
 
+def _designer_python() -> str | None:
+    from .environment import designer_python  # environment imports scaffold, which is heavier
+    return designer_python()
+
+
 def _missing_arcade(text: str) -> bool:
     return re.search(r"No module named '(arcade|PIL)'", text or "") is not None
 
@@ -147,7 +155,7 @@ def _missing_arcade(text: str) -> bool:
 def _arcade_missing_error(python: str | None, traceback: str) -> PreviewError:
     return PreviewError(
         "ModuleNotFoundError",
-        f"The game's Python ({python or sys.executable}) does not have arcade installed. "
+        f"The game's Python ({python}) does not have arcade installed. "
         f"In PyCharm's Terminal, run: pip install {ARCADE_REQUIREMENT}", None, None, traceback)
 
 

@@ -16,12 +16,10 @@ from PySide6.QtGui import QColor, QDesktopServices
 # ---------------------------------------------------------------- colours
 
 
-@cache
 def arcade_colors() -> dict[str, tuple[int, int, int, int]]:
-    import arcade.color
+    from ..arcade_colors import COLORS
 
-    return {name: tuple(value) for name in dir(arcade.color) if name.isupper()
-            and isinstance(value := getattr(arcade.color, name), tuple) and len(value) == 4}
+    return COLORS
 
 
 def parse_color(expression: str | None) -> QColor | None:

@@ -8,27 +8,28 @@ want; the designer reads your code again every time you save.
 
 ## 1. Install
 
-You install the designer **once**; it is not part of your game. Your teacher gives you a file
-such as `arcade_designer-0.1.0-py3-none-any.whl`. In a terminal, in the folder with that
-file, run:
+You need **Python 3.13** (from [python.org](https://www.python.org/downloads/); on Windows,
+tick *Add python.exe to PATH*) and **PyCharm**. Then install the designer **once**; it is not
+part of your games.
 
-**macOS**
+**The app (easiest).** Your teacher gives you a zip, such as
+`Arcade-Designer-0.1.0-macOS-arm64.zip` or `Arcade-Designer-0.1.0-Windows-x64.zip`.
+
+* **macOS:** unzip it and drag **Arcade Designer** into **Applications**. The first time,
+  right-click it and choose **Open**, then **Open** again (the app is not signed by Apple).
+* **Windows:** unzip it, for example into your Documents, and start
+  **Arcade Designer.exe** in the folder. If Windows warns you, click **More info > Run anyway**.
+
+**Or with pip,** if your teacher gives you a file such as `arcade_designer-0.1.0-py3-none-any.whl`.
+In a terminal, in the folder with that file:
 
 ```sh
-python3.13 -m venv ~/arcade-designer
-~/arcade-designer/bin/pip install arcade_designer-0.1.0-py3-none-any.whl
+python3.13 -m venv ~/arcade-designer                                    # Windows: py -3.13 -m venv %USERPROFILE%\arcade-designer
+~/arcade-designer/bin/pip install arcade_designer-0.1.0-py3-none-any.whl  # Windows: %USERPROFILE%\arcade-designer\Scripts\pip ...
 ```
 
-Start it with `~/arcade-designer/bin/arcade-designer-gui`.
-
-**Windows**
-
-```bat
-py -3.13 -m venv %USERPROFILE%\arcade-designer
-%USERPROFILE%\arcade-designer\Scripts\pip install arcade_designer-0.1.0-py3-none-any.whl
-```
-
-Start it with `%USERPROFILE%\arcade-designer\Scripts\arcade-designer-gui`.
+and start it with `~/arcade-designer/bin/arcade-designer-gui`
+(Windows: `%USERPROFILE%\arcade-designer\Scripts\arcade-designer-gui`).
 
 You do not install anything into your games yourself: every game gets its own `.venv` with
 arcade (see below), and PyCharm uses that one when you open the game's folder.

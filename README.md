@@ -53,7 +53,37 @@ course rules are broken; it exits with code 1 when there are errors.
 
 ## Distributing to students
 
-Build a wheel and give it to the students (or publish it on a package index):
+### As an app (recommended)
+
+```sh
+.venv/bin/pip install -e '.[app]'
+.venv/bin/python packaging/build_app.py       # dist/Arcade Designer.app (macOS) or dist/Arcade Designer/ (Windows), and a zip
+.venv/bin/python packaging/smoke_test.py      # makes a game with the built app and previews it (needs the internet)
+```
+
+Build on the system you build for. The GitHub Actions workflow `.github/workflows/app.yml`
+does this on every push for macOS (Apple Silicon and Intel) and Windows, and checks each
+built app with the smoke test; the zips are under the run's **Artifacts**. Pushing a tag
+such as `v0.2.0` also publishes them as a GitHub release:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The app (about 110 MB, 40 MB zipped) holds the designer, Qt and Python, but not arcade:
+games never run inside the app. Students need Python 3.10 or newer installed (3.13 from
+python.org is best); the app finds it, also when it is not on the PATH, and uses it to make
+each game's `.venv` with arcade. `ARCADE_DESIGNER_PYTHON=/path/to/python` overrides the
+search.
+
+The app is not signed. On macOS students open it the first time with right-click > **Open**
+(or System Settings > Privacy & Security > **Open Anyway**); on Windows, SmartScreen asks for
+**More info > Run anyway**. Signing needs an Apple Developer account and a Windows code
+signing certificate.
+
+### As a Python package
+
+For students who prefer pip, build a wheel (or publish it on a package index):
 
 ```sh
 .venv/bin/pip wheel --no-deps -w dist .

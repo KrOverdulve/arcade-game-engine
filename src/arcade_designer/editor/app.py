@@ -5,6 +5,7 @@ background thread), show it. Every change, by the designer or by the student
 in PyCharm, goes through the files and starts that loop again.
 """
 
+import os
 import re
 import shutil
 import sys
@@ -47,6 +48,7 @@ class PreviewRunner(QObject):
 class MainWindow(QMainWindow):
     auto_environment = True  # a new game gets its own .venv with arcade (tests switch this off)
     auto_git = True  # a new game becomes a git repository with a first commit
+    smoke_test: Path | None = None  # see main(): checks a built app from start to preview
 
     def __init__(self, folder: Path | None = None):
         super().__init__()
@@ -394,7 +396,11 @@ class MainWindow(QMainWindow):
         """Make .venv in the game folder and install arcade into it, in the background."""
         if self.folder is None or self.env_process is not None or project_python(self.folder) is not None:
             return
-        self._env_steps = environment.setup_steps(self.folder)
+        try:
+            self._env_steps = environment.setup_steps(self.folder)
+        except RuntimeError as error:
+            self.show_message(str(error))
+            return
         self.output.clear()
         self.output_dock.raise_()
         self.output.appendPlainText("Setting up the game's own Python, so PyCharm and the designer use the same one.\n")
@@ -444,7 +450,11 @@ class MainWindow(QMainWindow):
     def python_description(self) -> str:
         python = self.python
         if python is None:
-            return f"the designer's own Python ({sys.executable}): the game folder has no venv"
+            own = environment.designer_python()
+            if own is None:
+                return "none found: install Python 3.13 from python.org"
+            label = "this computer's Python" if environment.FROZEN else "the designer's own Python"
+            return f"{label} ({own}): the game folder has no venv"
         try:
             return str(Path(python).relative_to(self.folder))
         except ValueError:
@@ -523,6 +533,23 @@ class MainWindow(QMainWindow):
             shutil.rmtree(old.output, ignore_errors=True)
         self._show_scene()
         self._show_issues()
+        if self.smoke_test is not None and self.env_process is None and not self._env_steps:
+            self._finish_smoke_test(preview.error)
+
+    def _finish_smoke_test(self, error) -> None:
+        """Save a screenshot and a report next to it, then quit: exit code 0 when the preview worked."""
+        target, self.smoke_test = self.smoke_test, None
+        if target is None:
+            return
+        QApplication.processEvents()
+        self.grab().save(str(target))
+        sprites = len(self.last_good.sprites) if self.last_good else 0
+        if error is None and sprites == 0:
+            error = "no sprites were drawn"
+        report = [f"python: {self.python_description()}", f"sprites: {sprites}",
+                  "result: ok" if error is None else f"result: failed: {error}", "", self.output.toPlainText()]
+        target.with_suffix(".txt").write_text("\n".join(report), encoding="utf-8")
+        QApplication.exit(0 if error is None else 1)
 
     def _show_scene(self) -> None:
         project = self.project
@@ -780,7 +807,12 @@ class MainWindow(QMainWindow):
             lambda: self.output.appendPlainText(bytes(process.readAllStandardOutput()).decode(errors="replace").rstrip()))
         process.finished.connect(self._game_finished)
         self.process = process
-        process.start(self.python or sys.executable, ["-u", self.project.main_file.name])
+        python = self.python or environment.designer_python()
+        if python is None:
+            self.show_message(environment.NO_PYTHON)
+            self.process = None
+            return
+        process.start(python, ["-u", self.project.main_file.name])
         self._update_actions()
 
     def _game_finished(self, code: int, _status) -> None:
@@ -822,7 +854,19 @@ def main(argv: list[str] | None = None) -> int:
     folder = Path(argv[1]) if len(argv) > 1 else None
     window = MainWindow()
     window.show()
-    if folder is not None:
+    smoke = os.environ.get("ARCADE_DESIGNER_SMOKE_TEST")
+    if smoke and folder is not None:
+        # Checks a built app without anyone clicking: make a game, its .venv with arcade, and a preview.
+        window.smoke_test = Path(smoke).resolve()
+        QTimer.singleShot(300_000, lambda: window._finish_smoke_test("timed out"))
+        if not is_initialized(folder):
+            init_project(folder)
+        window.open_folder(folder)
+        if window.project is not None and not window.project.placements:
+            window.run_edit(cw.add_game_object, "Ball", x=400, y=300, width=100, height=100)
+            window.run_edit(cw.add_primitive, "BallView", "circle", (10, 10, 90, 90), fill="red")
+        window.create_environment()
+    elif folder is not None:
         window.open_folder(folder)
     else:
         QTimer.singleShot(0, window.choose_folder)
