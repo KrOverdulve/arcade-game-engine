@@ -479,3 +479,17 @@ def test_leaving_an_expression_field_does_not_crash(tmp_path):
                             env=environment, timeout=60)
     assert result.returncode == 0, result.stderr[-2000:]
     assert "survived; True" in result.stdout
+
+
+def test_new_game_object_can_fill_the_window(qapp, tmp_path):
+    from arcade_designer.editor.dialogs import GameObjectDialog
+
+    init_project(tmp_path, width=640, height=480)
+    window = MainWindow(tmp_path)
+    dialog = GameObjectDialog(window.project)
+    dialog.name.setText("Backdrop")
+    dialog.fill.setChecked(True)
+    assert dialog.values() == ("Backdrop", 640, 480) and not dialog.width_box.isEnabled()
+    window.run_edit(cw.add_game_object, "Backdrop", x=320, y=240, width=640, height=480)
+    assert cw.fills_window(window.project, window.project.placements[0])
+    window.close()

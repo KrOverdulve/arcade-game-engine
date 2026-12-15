@@ -66,6 +66,9 @@ A folder that already has code is opened as it is.
 * `PlayerView` in `player_view.py`: a sprite that draws a `Player` with Pillow.
 
 `GameModel` gets a `player`, and `GameView` places a `PlayerView` in the window.
+Tick **Fill the window** to make it exactly as big as the window, such as a background
+(a game object that already exists has a **Fill the window** button). It keeps filling
+the window when you change the window's size in the designer.
 
 * **Move** a sprite by dragging it; **resize** it with the square in its bottom-right
   corner. The numbers in `game_view.py` change with it.

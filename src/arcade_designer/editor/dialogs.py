@@ -51,8 +51,13 @@ class GameObjectDialog(_Dialog):
         self.name.setPlaceholderText("e.g. Player, Enemy, Ball")
         self.width_box = _spin(100)
         self.height_box = _spin(100)
+        self.fill = QCheckBox("Fill the window (match parent)")
+        self.fill.setToolTip("As big as the window, in its middle. It keeps filling the window "
+                             "when you change the window's size in the designer.")
+        self.fill.toggled.connect(self._fill_toggled)
         self.classes = QLabel()
         self.form.addRow("Name", self.name)
+        self.form.addRow("", self.fill)
         self.form.addRow("Width (pixels)", self.width_box)
         self.form.addRow("Height (pixels)", self.height_box)
         self.form.addRow(self.classes)
@@ -77,8 +82,22 @@ class GameObjectDialog(_Dialog):
                 return f"{file} already exists."
         return None
 
+    def _fill_toggled(self, on: bool) -> None:
+        if on:
+            self.width_box.setValue(_window_size(self.project.window.width, 800))
+            self.height_box.setValue(_window_size(self.project.window.height, 600))
+        self.width_box.setEnabled(not on)
+        self.height_box.setEnabled(not on)
+
     def values(self) -> tuple[str, int, int]:
         return self.name.text().strip(), self.width_box.value(), self.height_box.value()
+
+
+def _window_size(text: str | None, default: int) -> int:
+    try:
+        return int(float(text))
+    except (TypeError, ValueError):
+        return default
 
 
 class PropertyDialog(_Dialog):

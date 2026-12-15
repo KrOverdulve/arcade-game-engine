@@ -271,6 +271,45 @@ def set_window(
         return module.deep_replace(init, _set_body(init, statements))
 
     _edit_class(changes, _class(project, project.controller), edit)
+    if width is not None or height is not None:
+        _follow_window(changes, project, width, height)
+
+
+def fills_window(project: Project, placement: Placement) -> bool:
+    """The subview is exactly as big as the window and sits in its middle ("match parent")."""
+    try:
+        window = float(project.window.width), float(project.window.height)
+        size = float(placement.width), float(placement.height)
+        centre = float(placement.center_x), float(placement.center_y)
+    except (TypeError, ValueError):
+        return False
+    return size == window and centre == (window[0] / 2, window[1] / 2)
+
+
+def fill_window(changes: ChangeSet, project: Project, placement: Placement) -> None:
+    """Make a subview exactly as big as the window, in its middle."""
+    try:
+        width, height = int(project.window.width), int(project.window.height)
+    except (TypeError, ValueError):
+        raise EditError("The window's size is computed in the code: the designer cannot match it.") from None
+    if placement.square and width != height:
+        raise EditError(f"{placement.view_class} is square (it has one size), and the window is not.")
+    resize_subview(changes, project, placement, width, height)
+    move_subview(changes, project, placement, _half(width), _half(height))
+
+
+def _follow_window(changes: ChangeSet, project: Project, width: int | None, height: int | None) -> None:
+    """Subviews that fill the window keep filling it when the window gets another size."""
+    new_width = int(width) if width is not None else int(float(project.window.width or 0))
+    new_height = int(height) if height is not None else int(float(project.window.height or 0))
+    for placement in project.placements:
+        if placement.movable and placement.resizable and not placement.square and fills_window(project, placement):
+            resize_subview(changes, project, placement, new_width, new_height)
+            move_subview(changes, project, placement, _half(new_width), _half(new_height))
+
+
+def _half(value: int) -> float:
+    return value / 2
 
 
 def _quote(text: str) -> str:

@@ -291,6 +291,13 @@ class PropertiesPanel(QScrollArea):
             note = QLabel(f"The position is computed in code (line {placement.line}). Change it there.")
             note.setWordWrap(True)
             layout.addWidget(note)
+        filling = cw.fills_window(project, placement)
+        fill = QPushButton("Fills the window \N{CHECK MARK}" if filling else "Fill the window")
+        fill.setToolTip("As big as the window, in its middle (match parent). It keeps filling the window "
+                        "when you change the window's size here.")
+        fill.setEnabled(placement.movable and placement.resizable and not filling)
+        fill.clicked.connect(lambda: self.editor.run_edit(cw.fill_window, placement))
+        layout.addWidget(fill)
         if project.main_view:
             layout.addWidget(_open_button(self.editor, project.classes[project.main_view].file, placement.line,
                                           "Show placement in code"))

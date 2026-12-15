@@ -553,3 +553,22 @@ def test_image_must_be_a_picture(game, tmp_path):
     (tmp_path / "notes.txt").write_text("hello")
     with pytest.raises(cw.EditError, match="not a picture"):
         edit(game, cw.set_image, "ShipView", tmp_path / "notes.txt")
+
+
+def test_fill_the_window_and_follow_it(game):
+    edit(game, cw.add_game_object, "Background", x=400, y=300, width=800, height=600)
+    edit(game, cw.add_game_object, "Ball", x=100, y=100, width=20, height=20)
+    project = analyze(game)
+    background, ball = project.placements
+    assert cw.fills_window(project, background) and not cw.fills_window(project, ball)
+
+    # The window gets bigger: what filled it still fills it; the ball stays as it was.
+    edit(game, cw.set_window, width=1000, height=700)
+    text = (game / "game_view.py").read_text()
+    assert "BackgroundView(self.model.background, 1000, 700)" in text
+    assert "background_view.center_x = 500\n        background_view.center_y = 350" in text
+    assert "BallView(self.model.ball, 20, 20)" in text and "ball_view.center_x = 100" in text
+
+    # Any sprite can be made to fill the window.
+    edit(game, cw.fill_window, analyze(game).placements[1])
+    assert "BallView(self.model.ball, 1000, 700)" in (game / "game_view.py").read_text()
