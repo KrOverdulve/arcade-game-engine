@@ -65,13 +65,14 @@ class GameObjectDialog(_Dialog):
             self.classes.setText("")
             return "Give the game object a name."
         module = naming.module_name(name)
-        self.classes.setText(f"Creates {name} in {module}.py and {naming.view_class_name(name)} in {module}view.py")
+        view_module = naming.module_name(naming.view_class_name(name))
+        self.classes.setText(f"Creates {name} in {module}.py and {naming.view_class_name(name)} in {view_module}.py")
         error = naming.validate_class_name(name)
         if error:
             return error
         if name in self.project.classes or naming.view_class_name(name) in self.project.classes:
             return f"There is already a class {name}."
-        for file in (f"{module}.py", f"{module}view.py"):
+        for file in (f"{module}.py", f"{view_module}.py"):
             if (self.project.folder / file).exists():
                 return f"{file} already exists."
         return None

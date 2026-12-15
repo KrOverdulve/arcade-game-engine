@@ -102,7 +102,7 @@ def test_drag_writes_code_and_reloads(qapp, tmp_path):
     # What the canvas reports when the student drops the ball elsewhere and makes it bigger.
     window.apply_geometry(item.placement, 120, 90, 60, 60)
     wait_for_preview(window)
-    text = (tmp_path / "gameview.py").read_text()
+    text = (tmp_path / "game_view.py").read_text()
     assert "ball_view = BallView(self.model.ball, 60, 60)" in text
     assert "ball_view.center_x = 120\n        ball_view.center_y = 90" in text
     [item] = sprite_items(window)
@@ -176,7 +176,7 @@ def test_binding_dialog(qapp, tmp_path):
     assert "drag_to(x, y)" in dialog.hint.text() and "model_position(x, y)" in dialog.hint.text()
     assert dialog.values() == ("on_mouse_drag", None, "player.drag_to", "model_position")
     window.run_edit(cw.add_binding, *dialog.values())
-    assert "model_x, model_y = self.my_view.model_position(x, y)" in (tmp_path / "gamecontroller.py").read_text()
+    assert "model_x, model_y = self.my_view.model_position(x, y)" in (tmp_path / "game_controller.py").read_text()
     dialog.event.setCurrentText("Key pressed")
     assert dialog.button.findText("(any button)") == -1
 
@@ -221,7 +221,7 @@ def test_drop_shape_on_sprite_and_edit_it(qapp, tmp_path):
     # What the canvas reports when a rectangle is dropped at (30, 40) in the ship's image.
     window.drop_primitive(item.placement, "rectangle", 30, 40)
     wait_for_preview(window)
-    assert 'draw.rectangle((10, 20, 50, 60), fill="royalblue")' in (tmp_path / "shipview.py").read_text()
+    assert 'draw.rectangle((10, 20, 50, 60), fill="royalblue")' in (tmp_path / "ship_view.py").read_text()
     assert window.selection == ("placement", "ship_view") and window.primitive_index == 0
     [item] = sprite_items(window)
     assert item.primitive_bounds == [(10, 20, 50, 60)] and item.highlighted == 0
@@ -300,23 +300,23 @@ def test_drag_shapes_on_the_canvas(qapp, tmp_path):
     # Dragging the small rectangle moves it (snapped to 5), not the sprite or the background.
     _drag(window, item, (30, 40), (52, 47))
     wait_for_preview(window)
-    code = (tmp_path / "shipview.py").read_text()
+    code = (tmp_path / "ship_view.py").read_text()
     assert 'draw.rectangle((30, 25, 70, 65), fill="royalblue")' in code
     assert 'draw.rectangle((0, 0, 100, 80), fill="gray")' in code
     assert window.primitive_index == 1
-    assert "ship_view.center_x = 400" in (tmp_path / "gameview.py").read_text()
+    assert "ship_view.center_x = 400" in (tmp_path / "game_view.py").read_text()
 
     # Dragging its bottom-right handle resizes it.
     [item] = sprite_items(window)
     _drag(window, item, (70, 65), (90, 75))
     wait_for_preview(window)
-    assert 'draw.rectangle((30, 25, 90, 75), fill="royalblue")' in (tmp_path / "shipview.py").read_text()
+    assert 'draw.rectangle((30, 25, 90, 75), fill="royalblue")' in (tmp_path / "ship_view.py").read_text()
 
     # Shift-drag still moves the whole sprite.
     [item] = sprite_items(window)
     _drag(window, item, (50, 50), (70, 50), Qt.KeyboardModifier.ShiftModifier)
     wait_for_preview(window)
-    assert "ship_view.center_x = 420" in (tmp_path / "gameview.py").read_text()
+    assert "ship_view.center_x = 420" in (tmp_path / "game_view.py").read_text()
     window.close()
 
 
@@ -332,5 +332,5 @@ def test_window_switches_are_checkboxes(qapp, tmp_path):
     assert resizable.isChecked() and resizable.isEnabled()
     assert boxes[WINDOW_SWITCH_HELP["antialiasing"]].isChecked()  # arcade's default
     resizable.setChecked(False)
-    assert "resizable" not in (tmp_path / "gamecontroller.py").read_text()
+    assert "resizable" not in (tmp_path / "game_controller.py").read_text()
     window.close()

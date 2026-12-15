@@ -9,21 +9,22 @@ Target: Python 3.13, `arcade==4.0.0.dev7`, Pillow.
 
 ## Project layout
 
-One class per file, lowercase file names, all in one flat folder:
+One class per file, named after the class in snake_case (`PlayerShip` → `player_ship.py`),
+all in one flat folder:
 
 ```
 mygame/
-├── gamemodel.py           GameModel           main model: owns all game object models
-├── gameview.py            GameView            main view: owns all subviews in a SpriteList
-├── gamecontroller.py      GameController      arcade.Window + the main block
+├── game_model.py          GameModel           main model: owns all game object models
+├── game_view.py           GameView            main view: owns all subviews in a SpriteList
+├── game_controller.py     GameController      arcade.Window + the main block
 ├── player.py              Player              a game object's model
-├── playerview.py          PlayerView          its subview (arcade.Sprite)
+├── player_view.py         PlayerView          its subview (arcade.Sprite)
 ├── assets/                fonts and images (DejaVuSans.ttf is always there)
 └── .arcade_designer.json  marker file: the starter code was generated
 ```
 
-A game object called `PlayerShip` gives `playership.py` / `PlayerShip`,
-`playershipview.py` / `PlayerShipView`, the attribute `GameModel.player_ship` and the
+A game object called `PlayerShip` gives `player_ship.py` / `PlayerShip`,
+`player_ship_view.py` / `PlayerShipView`, the attribute `GameModel.player_ship` and the
 local variable `player_ship_view` in `GameView.__init__`. Names start with a capital
 letter and contain only letters and digits; `GameModel`, `GameView` and
 `GameController` are reserved.
@@ -153,5 +154,5 @@ def refresh(self):
 
 The templates are in `src/arcade_designer/templates/`:
 
-* `gamemodel.py.tmpl`, `gameview.py.tmpl`, `gamecontroller.py.tmpl`: starter code
+* `game_model.py.tmpl`, `game_view.py.tmpl`, `game_controller.py.tmpl`: starter code
 * `objectmodel.py.tmpl`, `objectview.py.tmpl`: a new game object

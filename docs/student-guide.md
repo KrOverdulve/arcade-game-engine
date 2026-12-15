@@ -34,9 +34,9 @@ may generate the starter code. Say yes and you get:
 
 | File | Class | What it is |
 |------|-------|------------|
-| `gamemodel.py` | `GameModel` | the model: all game objects and rules |
-| `gameview.py` | `GameView` | the main view: draws all sprites |
-| `gamecontroller.py` | `GameController` | the window: reacts to keys and the mouse; run this file |
+| `game_model.py` | `GameModel` | the model: all game objects and rules |
+| `game_view.py` | `GameView` | the main view: draws all sprites |
+| `game_controller.py` | `GameController` | the window: reacts to keys and the mouse; run this file |
 | `assets/` | | pictures and the font `DejaVuSans.ttf` |
 
 The designer only asks this once per folder (it remembers it in `.arcade_designer.json`).
@@ -57,12 +57,12 @@ A folder that already has code is opened as it is.
 **Add game object** asks for a name, such as `Player`. You get two new classes:
 
 * `Player` in `player.py`: the model. Pure Python, no arcade (rule 1).
-* `PlayerView` in `playerview.py`: a sprite that draws a `Player` with Pillow.
+* `PlayerView` in `player_view.py`: a sprite that draws a `Player` with Pillow.
 
 `GameModel` gets a `player`, and `GameView` places a `PlayerView` in the window.
 
 * **Move** a sprite by dragging it; **resize** it with the square in its bottom-right
-  corner. The numbers in `gameview.py` change with it.
+  corner. The numbers in `game_view.py` change with it.
 * Select a sprite to see its **position and size**, its **drawing** and its **model**.
 
 ## 5. Model properties and methods
@@ -128,7 +128,7 @@ the Issues panel reminds you that it still returns the pixels.
 
 ## 8. Run your game
 
-**▶ Run game** starts `gamecontroller.py`; what it prints appears under **Game output**.
+**▶ Run game** starts `game_controller.py`; what it prints appears under **Game output**.
 You can also run it from PyCharm as always.
 
 ## 9. Working together with PyCharm

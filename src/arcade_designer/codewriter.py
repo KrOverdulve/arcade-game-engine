@@ -589,7 +589,8 @@ def add_game_object(
     if attribute in main_model.members:
         raise EditError(f"{main_model.name} already has a property {attribute}.")
     model_file = project.folder / f"{module_name}.py"
-    view_file = project.folder / f"{module_name}view.py"
+    view_module = naming.module_name(naming.view_class_name(name))
+    view_file = project.folder / f"{view_module}.py"
     changes.create(model_file, render_template("objectmodel.py.tmpl", name=name))
     changes.create(view_file, render_template("objectview.py.tmpl", name=name, module=module_name,
                                               width=int(width), height=int(height)))
@@ -615,7 +616,7 @@ def add_game_object(
         return module.deep_replace(init, _set_body(init, list(init.body.body) + block))
 
     _edit_class(changes, main_view, edit)
-    _add_import(changes, main_view.file, f"{module_name}view", view_name)
+    _add_import(changes, main_view.file, view_module, view_name)
 
 
 def _add_import(changes: ChangeSet, path: Path, from_module: str, name: str) -> None:

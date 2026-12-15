@@ -11,7 +11,7 @@ CONFIG_FILE = ".arcade_designer.json"
 CONFIG_VERSION = 1
 FONT_FILE = "DejaVuSans.ttf"
 
-STARTER_FILES = ("gamemodel.py", "gameview.py", "gamecontroller.py")
+STARTER_FILES = ("game_model.py", "game_view.py", "game_controller.py")
 
 
 class ScaffoldError(Exception):
@@ -86,7 +86,7 @@ def init_project(
     config = {
         "version": CONFIG_VERSION,
         "created": datetime.now().isoformat(timespec="seconds"),
-        "main": "gamecontroller.py",
+        "main": "game_controller.py",
     }
     config_path = folder / CONFIG_FILE
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")

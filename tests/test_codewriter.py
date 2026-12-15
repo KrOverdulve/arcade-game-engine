@@ -42,7 +42,7 @@ def teller(tmp_path) -> Path:
 def test_add_game_object_writes_course_style_code(game):
     edit(game, cw.add_game_object, "Player", x=120, y=80, width=60, height=40)
 
-    assert (game / "gamemodel.py").read_text() == (
+    assert (game / "game_model.py").read_text() == (
         "from player import Player\n"
         "\n"
         "\n"
@@ -52,11 +52,11 @@ def test_add_game_object_writes_course_style_code(game):
         "    def __init__(self):\n"
         "        self.player = Player()\n"
     )
-    assert (game / "gameview.py").read_text() == (
+    assert (game / "game_view.py").read_text() == (
         "import arcade\n"
         "\n"
-        "from gamemodel import GameModel\n"
-        "from playerview import PlayerView\n"
+        "from game_model import GameModel\n"
+        "from player_view import PlayerView\n"
         "\n"
         "\n"
         "class GameView:\n"
@@ -119,13 +119,13 @@ def test_remove_game_object_keeps_its_files(game):
     edit(game, cw.add_game_object, "Enemy", x=20, y=20)
     files = edit(game, cw.remove_game_object, "Player")
 
-    assert sorted(f.name for f in files) == ["player.py", "playerview.py"]
+    assert sorted(f.name for f in files) == ["player.py", "player_view.py"]
     assert (game / "player.py").exists()
     project = analyze(game)
     assert [p.view_class for p in project.placements] == ["EnemyView"]
     assert "player" not in project.classes["GameModel"].members
-    assert "Player" not in (game / "gamemodel.py").read_text()
-    assert "PlayerView" not in (game / "gameview.py").read_text()
+    assert "Player" not in (game / "game_model.py").read_text()
+    assert "PlayerView" not in (game / "game_view.py").read_text()
 
 
 # ---------------------------------------------------------------- placement
@@ -161,7 +161,7 @@ def test_computed_positions_are_locked(tmp_path):
 
 
 def test_move_adds_missing_coordinates(game):
-    view = game / "gameview.py"
+    view = game / "game_view.py"
     edit(game, cw.add_game_object, "Ball", x=5, y=5)
     view.write_text(view.read_text().replace("        ball_view.center_y = 5\n", ""))
     edit(game, cw.move_subview, analyze(game).placements[0], 50, 60)
@@ -226,7 +226,7 @@ def test_property_typed_with_another_class_gets_an_import(game):
 def test_add_method(game):
     edit(game, cw.add_method, "GameModel", "reset")
     edit(game, cw.add_method, "GameModel", "tick", "delta_time: float", "bool", "return False")
-    assert (game / "gamemodel.py").read_text() == (
+    assert (game / "game_model.py").read_text() == (
         "class GameModel:\n"
         "\n"
         "    def __init__(self):\n"
@@ -248,7 +248,7 @@ def test_key_bindings_in_course_style(game):
     edit(game, cw.add_binding, "on_key_press", "LEFT", "player.move_left")
     edit(game, cw.add_binding, "on_key_press", "ESCAPE", "reset")
 
-    controller = (game / "gamecontroller.py").read_text()
+    controller = (game / "game_controller.py").read_text()
     assert (
         "    def on_key_press(self, symbol: int, modifiers: int):\n"
         "        if symbol == arcade.key.LEFT:\n"
@@ -259,7 +259,7 @@ def test_key_bindings_in_course_style(game):
         "            self.my_view.refresh()\n"
     ) in controller
     assert "    def move_left(self):\n        pass\n" in (game / "player.py").read_text()
-    assert "    def reset(self):\n        pass\n" in (game / "gamemodel.py").read_text()
+    assert "    def reset(self):\n        pass\n" in (game / "game_model.py").read_text()
 
     project = analyze(game)
     branches = project.handlers["on_key_press"].branches
@@ -285,7 +285,7 @@ def test_mouse_and_update_bindings(game):
     edit(game, cw.add_binding, "on_mouse_press", "MOUSE_BUTTON_LEFT", "click")
     edit(game, cw.add_binding, "on_update", None, "tick")
 
-    controller = (game / "gamecontroller.py").read_text()
+    controller = (game / "game_controller.py").read_text()
     assert (
         "    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int):\n"
         "        if button == arcade.MOUSE_BUTTON_LEFT:\n"
@@ -296,7 +296,7 @@ def test_mouse_and_update_bindings(game):
         "        if self.my_model.tick(delta_time):\n"
         "            self.my_view.refresh()\n"
     ) in controller
-    assert "    def tick(self, delta_time: float) -> bool:\n        return False\n" in (game / "gamemodel.py").read_text()
+    assert "    def tick(self, delta_time: float) -> bool:\n        return False\n" in (game / "game_model.py").read_text()
 
 
 def test_remove_bindings(game):
@@ -345,14 +345,14 @@ def test_mouse_position_is_translated_by_the_view(game):
         "        model_x, model_y = self.my_view.model_position(x, y)\n"
         "        self.my_model.walker.follow(model_x, model_y)\n"
         "        self.my_view.refresh()\n"
-    ) in (game / "gamecontroller.py").read_text()
+    ) in (game / "game_controller.py").read_text()
     assert "    def follow(self, x: float, y: float):\n        pass\n" in (game / "walker.py").read_text()
     assert (
         "    def model_position(self, x: int, y: int) -> tuple[float, float]:\n"
         "        # x and y are pixels in the window: return that place in the model's units,\n"
         "        # for example a column and a row. The model never sees pixels (rule 3).\n"
         "        return x, y\n"
-    ) in (game / "gameview.py").read_text()
+    ) in (game / "game_view.py").read_text()
 
     project = analyze(game)
     [branch] = project.handlers["on_mouse_motion"].branches
@@ -369,7 +369,7 @@ def test_mouse_drag_with_and_without_button(game):
     edit(game, cw.add_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "paint", translate="model_position")
     edit(game, cw.add_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "mark", translate="model_position")
     edit(game, cw.add_binding, "on_mouse_drag", None, "drag")
-    controller = (game / "gamecontroller.py").read_text()
+    controller = (game / "game_controller.py").read_text()
     assert (
         "    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int):\n"
         "        if buttons & arcade.MOUSE_BUTTON_LEFT:\n"
@@ -385,9 +385,9 @@ def test_mouse_drag_with_and_without_button(game):
         ("MOUSE_BUTTON_LEFT", ["paint", "mark"]), (None, ["drag"])]
 
     edit(game, cw.remove_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "paint")
-    assert "model_x, model_y = self.my_view.model_position(x, y)" in (game / "gamecontroller.py").read_text()
+    assert "model_x, model_y = self.my_view.model_position(x, y)" in (game / "game_controller.py").read_text()
     edit(game, cw.remove_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "mark")
-    assert "model_x" not in (game / "gamecontroller.py").read_text()
+    assert "model_x" not in (game / "game_controller.py").read_text()
     edit(game, cw.remove_binding, "on_mouse_drag", None, "drag")
     assert "on_mouse_drag" not in analyze(game).handlers
 
@@ -398,7 +398,7 @@ def test_position_only_for_mouse_events(game):
 
 
 def test_pixels_passed_to_the_model_are_reported(game):
-    controller = game / "gamecontroller.py"
+    controller = game / "game_controller.py"
     edit(game, cw.add_method, "GameModel", "click")
     controller.write_text(controller.read_text().replace("    def on_draw(self):", (
         "    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int):\n"
@@ -416,11 +416,11 @@ def test_sprite_background_colour(game):
     edit(game, cw.add_game_object, "Tile", x=0, y=0, width=40, height=40)
     assert analyze(game).classes["TileView"].drawing.background is None  # transparent
     edit(game, cw.set_background, "TileView", "navy")
-    assert 'image = Image.new("RGBA", (self.sprite_width, self.sprite_height), "navy")' in (game / "tileview.py").read_text()
+    assert 'image = Image.new("RGBA", (self.sprite_width, self.sprite_height), "navy")' in (game / "tile_view.py").read_text()
     drawing = analyze(game).classes["TileView"].drawing
     assert drawing.background == "navy" and drawing.background_editable
     edit(game, cw.set_background, "TileView", None)
-    assert "(255, 255, 255, 0))" in (game / "tileview.py").read_text()
+    assert "(255, 255, 255, 0))" in (game / "tile_view.py").read_text()
     with pytest.raises(cw.EditError, match="not a colour"):
         edit(game, cw.set_background, "TileView", "nope")
 
@@ -431,7 +431,7 @@ def test_primitives_in_course_style(game):
     edit(game, cw.add_primitive, "ShipView", "circle", (30, 0, 50, 20), fill="#ffcc00")
     edit(game, cw.add_primitive, "ShipView", "text", (12, 25, 12, 25), fill="white", text='Go "now"')
 
-    text = (game / "shipview.py").read_text()
+    text = (game / "ship_view.py").read_text()
     assert text.startswith("import arcade\nfrom PIL import Image, ImageDraw, ImageFont\n")
     assert (
         '        image = Image.new("RGBA", (self.sprite_width, self.sprite_height), (255, 255, 255, 0))\n'
@@ -454,17 +454,17 @@ def test_primitives_in_course_style(game):
 def test_update_and_remove_primitives(game):
     edit(game, cw.add_game_object, "Ship", x=100, y=100)
     edit(game, cw.add_primitive, "ShipView", "ellipse", (50, 50, 10, 10), fill="blue")  # corners swapped
-    assert "draw.ellipse((10, 10, 50, 50)" in (game / "shipview.py").read_text()
+    assert "draw.ellipse((10, 10, 50, 50)" in (game / "ship_view.py").read_text()
 
     edit(game, cw.update_primitive, "ShipView", 0, bounds=(0, 0, 20, 30), outline="green", width=3)
     edit(game, cw.update_primitive, "ShipView", 0, fill=None)
-    assert 'draw.ellipse((0, 0, 20, 30), outline="green", width=3)' in (game / "shipview.py").read_text()
+    assert 'draw.ellipse((0, 0, 20, 30), outline="green", width=3)' in (game / "ship_view.py").read_text()
 
     with pytest.raises(cw.EditError, match="not a colour"):
         edit(game, cw.update_primitive, "ShipView", 0, fill="bluish")
     edit(game, cw.remove_primitive, "ShipView", 0)
     assert analyze(game).classes["ShipView"].drawing.primitives == []
-    assert "draw = ImageDraw.Draw(image)\n\n        self.texture" in (game / "shipview.py").read_text()
+    assert "draw = ImageDraw.Draw(image)\n\n        self.texture" in (game / "ship_view.py").read_text()
 
 
 def test_computed_primitives_are_locked(teller):
@@ -484,7 +484,7 @@ def test_image_is_copied_and_drawn_under_primitives(game, tmp_path):
     assert edit(game, cw.set_image, "ShipView", picture) == "assets/rocket.png"
 
     assert (game / "assets" / "rocket.png").read_bytes() == picture.read_bytes()
-    text = (game / "shipview.py").read_text()
+    text = (game / "ship_view.py").read_text()
     assert ('image = Image.open("assets/rocket.png").convert("RGBA").resize((self.sprite_width, self.sprite_height))'
             in text)
     project = analyze(game)
@@ -497,7 +497,7 @@ def test_image_is_copied_and_drawn_under_primitives(game, tmp_path):
 
     edit(game, cw.clear_image, "ShipView")
     assert 'image = Image.new("RGBA", (self.sprite_width, self.sprite_height), (255, 255, 255, 0))' in \
-        (game / "shipview.py").read_text()
+        (game / "ship_view.py").read_text()
 
 
 def test_image_must_be_a_picture(game, tmp_path):
