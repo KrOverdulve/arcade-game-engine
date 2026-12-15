@@ -15,8 +15,12 @@ part of your games.
 **The app (easiest).** Your teacher gives you a zip, such as
 `Arcade-Designer-0.1.0-macOS-arm64.zip` or `Arcade-Designer-0.1.0-Windows-x64.zip`.
 
-* **macOS** (a Mac with an Apple M1 or newer chip; on an older Intel Mac, use pip below): unzip it and drag **Arcade Designer** into **Applications**. The first time,
-  right-click it and choose **Open**, then **Open** again (the app is not signed by Apple).
+* **macOS** (a Mac with an Apple M1 or newer chip; on an older Intel Mac, use pip below):
+  unzip it and drag **Arcade Designer** into **Applications**. The app is not signed by
+  Apple, so the first time macOS says it *could not verify* it. Click **Done**, open
+  **System Settings > Privacy & Security**, scroll down to "Arcade Designer was blocked" and
+  click **Open Anyway** (and enter your password). From then on it opens normally.
+  (Or, in Terminal: `xattr -dr com.apple.quarantine "/Applications/Arcade Designer.app"`.)
 * **Windows:** unzip it, for example into your Documents, and start
   **Arcade Designer.exe** in the folder. If Windows warns you, click **More info > Run anyway**.
 

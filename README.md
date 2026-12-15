@@ -77,9 +77,11 @@ python.org is best); the app finds it, also when it is not on the PATH, and uses
 each game's `.venv` with arcade. `ARCADE_DESIGNER_PYTHON=/path/to/python` overrides the
 search.
 
-The app is not signed. On macOS students open it the first time with right-click > **Open**
-(or System Settings > Privacy & Security > **Open Anyway**); on Windows, SmartScreen asks for
-**More info > Run anyway**. Signing needs an Apple Developer account and a Windows code
+The app is not signed. On macOS, Gatekeeper says it "could not verify" the app; students
+allow it once under System Settings > Privacy & Security > **Open Anyway** (right-click >
+Open no longer works since macOS 15), or run
+`xattr -dr com.apple.quarantine "/Applications/Arcade Designer.app"`. On Windows, SmartScreen
+asks for **More info > Run anyway**. Signing needs an Apple Developer account and a Windows code
 signing certificate.
 
 There is no app for Intel Macs; students with one use the Python package below.
