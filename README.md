@@ -61,10 +61,11 @@ course rules are broken; it exits with code 1 when there are errors.
 .venv/bin/python packaging/smoke_test.py      # makes a game with the built app and previews it (needs the internet)
 ```
 
-Build on the system you build for. The GitHub Actions workflow `.github/workflows/app.yml`
-does this on every push for macOS (Apple Silicon and Intel) and Windows, and checks each
-built app with the smoke test; the zips are under the run's **Artifacts**. Pushing a tag
-such as `v0.2.0` also publishes them as a GitHub release:
+Build on the system you build for. GitHub Actions does it for you: `tests.yml` runs the
+tests on every push, and `release.yml` runs when you push a tag such as `v0.2.0`. It builds
+the app for macOS (Apple Silicon and Intel) and Windows, checks each built app with the smoke
+test, and publishes the zips as a GitHub release. (Actions > Release > **Run workflow** builds
+and checks the apps without releasing them; the zips are then under the run's Artifacts.)
 
 ```sh
 git tag v0.2.0 && git push origin v0.2.0

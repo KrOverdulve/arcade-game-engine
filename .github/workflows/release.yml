@@ -1,13 +1,12 @@
-# Tests the designer, builds it as a standalone app for macOS and Windows, and checks
-# that each built app can make a game (with its own .venv and arcade) and preview it.
-# A tag such as v0.2.0 also publishes the zipped apps as a GitHub release.
-name: App
+# A tag such as v0.2.0 builds the standalone app for macOS and Windows, checks that each
+# built app can make a game (with its own .venv and arcade) and preview it, and publishes
+# the zipped apps as a GitHub release. Run it by hand (Actions > Release > Run workflow)
+# to build and check the apps without releasing them.
+name: Release
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
