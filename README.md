@@ -63,7 +63,7 @@ course rules are broken; it exits with code 1 when there are errors.
 
 Build on the system you build for. GitHub Actions does it for you: `tests.yml` runs the
 tests on every push, and `release.yml` runs when you push a tag such as `v0.2.0`. It builds
-the app for macOS (Apple Silicon and Intel) and Windows, checks each built app with the smoke
+the app for macOS (Apple Silicon) and Windows, checks each built app with the smoke
 test, and publishes the zips as a GitHub release. (Actions > Release > **Run workflow** builds
 and checks the apps without releasing them; the zips are then under the run's Artifacts.)
 
@@ -81,6 +81,8 @@ The app is not signed. On macOS students open it the first time with right-click
 (or System Settings > Privacy & Security > **Open Anyway**); on Windows, SmartScreen asks for
 **More info > Run anyway**. Signing needs an Apple Developer account and a Windows code
 signing certificate.
+
+There is no app for Intel Macs; students with one use the Python package below.
 
 ### As a Python package
 

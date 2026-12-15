@@ -15,7 +15,7 @@ part of your games.
 **The app (easiest).** Your teacher gives you a zip, such as
 `Arcade-Designer-0.1.0-macOS-arm64.zip` or `Arcade-Designer-0.1.0-Windows-x64.zip`.
 
-* **macOS:** unzip it and drag **Arcade Designer** into **Applications**. The first time,
+* **macOS** (a Mac with an Apple M1 or newer chip; on an older Intel Mac, use pip below): unzip it and drag **Arcade Designer** into **Applications**. The first time,
   right-click it and choose **Open**, then **Open** again (the app is not signed by Apple).
 * **Windows:** unzip it, for example into your Documents, and start
   **Arcade Designer.exe** in the folder. If Windows warns you, click **More info > Run anyway**.
