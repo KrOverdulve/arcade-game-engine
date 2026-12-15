@@ -23,6 +23,8 @@ def app_binary() -> Path:
 
 
 def main() -> int:
+    # The report holds pip's output, with characters a Windows console (cp1252) cannot show.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     work = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build" / "smoke").resolve()
     work.mkdir(parents=True, exist_ok=True)
     shot = work / "shot.png"
@@ -35,9 +37,13 @@ def main() -> int:
         print("The app did not finish within 7 minutes.")
         return 1
     report = shot.with_suffix(".txt")
-    print(report.read_text(encoding="utf-8") if report.exists() else "The app wrote no report.")
+    if not report.exists():
+        print(f"The app wrote no report (exit code {code}).")
+        return 1
+    text = report.read_text(encoding="utf-8")
+    print(text)
     print(f"exit code {code}")
-    return code if report.exists() else 1
+    return code if "result: ok" in text else 1
 
 
 if __name__ == "__main__":
