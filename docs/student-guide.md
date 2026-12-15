@@ -8,24 +8,30 @@ want; the designer reads your code again every time you save.
 
 ## 1. Install
 
-In your PyCharm project, open the **Terminal** and run:
+You install the designer **once**; it is not part of your game. Your teacher gives you a file
+such as `arcade_designer-0.1.0-py3-none-any.whl`. In a terminal, in the folder with that
+file, run:
+
+**macOS**
 
 ```sh
-pip install arcade==4.0.0.dev7
-pip install arcade-designer
+python3.13 -m venv ~/arcade-designer
+~/arcade-designer/bin/pip install arcade_designer-0.1.0-py3-none-any.whl
 ```
 
-(Your teacher may give you a file such as `arcade_designer-0.1.0-py3-none-any.whl`
-instead; then run `pip install` with that file name.)
+Start it with `~/arcade-designer/bin/arcade-designer-gui`.
 
-To get the designer in PyCharm's **Tools** menu, run once:
+**Windows**
 
-```sh
-arcade-designer pycharm-tool --install
+```bat
+py -3.13 -m venv %USERPROFILE%\arcade-designer
+%USERPROFILE%\arcade-designer\Scripts\pip install arcade_designer-0.1.0-py3-none-any.whl
 ```
 
-and restart PyCharm. From then on: **Tools > External Tools > Open in Arcade Designer**.
-You can also start it from the terminal with `arcade-designer-gui .`
+Start it with `%USERPROFILE%\arcade-designer\Scripts\arcade-designer-gui`.
+
+You do not install anything into your games yourself: every game gets its own `.venv` with
+arcade (see below), and PyCharm uses that one when you open the game's folder.
 
 ## 2. Start a new game
 

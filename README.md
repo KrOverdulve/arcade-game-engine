@@ -30,7 +30,7 @@ arcade-designer-gui mygame     # opens a folder; offers to generate the starter 
 
 Drag game objects on the canvas, drag shapes (rectangle, ellipse, circle, line, text) onto them
 and then move and resize those shapes inside the selected sprite,
-choose pictures, edit model properties and bind keys, mouse events and `on_update` in the panels: every change is written into the code at once. Edit the code in
+choose pictures, edit model properties and bind keys, mouse events and `on_update` in the panels: every change is written into the code at once, and Undo/Redo takes designer changes back. A new game is also a git repository; the toolbar commits everything, and pulls and pushes when there is a remote. Edit the code in
 PyCharm at the same time: the designer reloads when a `.py` file changes. Sprites whose
 position is computed in code are shown with a lock and cannot be dragged. A new game gets
 its own `.venv` with arcade (installed in the background), which PyCharm picks up as the
@@ -59,16 +59,18 @@ Build a wheel and give it to the students (or publish it on a package index):
 .venv/bin/pip wheel --no-deps -w dist .
 ```
 
-Students install it into their PyCharm project next to arcade, so the designer previews
-and runs their game with their own interpreter:
+The designer is installed **once**, in its own environment, apart from the games. Each game
+gets its own `.venv` with only arcade in it: the designer makes it when it creates the game,
+PyCharm uses it as the project interpreter, and the designer previews and runs the game with
+it. Students install the designer, for example, with:
 
 ```sh
-pip install arcade==4.0.0.dev7 dist/arcade_designer-0.1.0-py3-none-any.whl
-arcade-designer pycharm-tool --install    # adds Tools > External Tools > Open in Arcade Designer
+python3.13 -m venv ~/arcade-designer                                  # Windows: py -3.13 -m venv %USERPROFILE%\arcade-designer
+~/arcade-designer/bin/pip install arcade_designer-0.1.0-py3-none-any.whl
+~/arcade-designer/bin/arcade-designer-gui                              # Windows: %USERPROFILE%\arcade-designer\Scripts\arcade-designer-gui
 ```
 
-`arcade-designer pycharm-tool` without `--install` prints the tool definition instead, for
-adding it by hand under Settings > Tools > External Tools.
+(`pipx install arcade_designer-0.1.0-py3-none-any.whl` does the same, for students who have pipx.)
 
 ## Architecture
 
@@ -80,7 +82,10 @@ adding it by hand under Settings > Tools > External Tools.
 | `codewriter.py` | small, targeted edits; all edits of one operation are written together or not at all |
 | `scaffold.py`, `templates/` | starter code and new game objects |
 | `editor/` | the PySide6 editor: canvas, panels, dialogs |
-| `pycharm.py` | the PyCharm External Tool |
+| `history.py` | undo and redo of the designer's own edits |
+| `gitrepo.py` | commit everything, pull and push |
+| `environment.py` | creates a game's `.venv` with arcade |
+| `view_expressions.py` | checks and suggests shape values that follow the model |
 
 The code in the project folder is always the source of truth: the editor never keeps a
 model of its own, it analyses and previews the files again after every change.
