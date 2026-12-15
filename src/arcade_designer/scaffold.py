@@ -7,6 +7,8 @@ from importlib import resources
 from pathlib import Path
 from string import Template
 
+from . import gitrepo
+
 CONFIG_FILE = ".arcade_designer.json"
 CONFIG_VERSION = 1
 FONT_FILE = "DejaVuSans.ttf"
@@ -107,6 +109,11 @@ def init_project(
             with resources.as_file(data.joinpath(name)) as source:
                 shutil.copyfile(source, target)
             written.append(target)
+
+    ignore = folder / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("".join(f"{entry}\n" for entry in gitrepo.IGNORED), encoding="utf-8")
+        written.append(ignore)
 
     config = {
         "version": CONFIG_VERSION,

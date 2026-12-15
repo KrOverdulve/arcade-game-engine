@@ -98,6 +98,10 @@ select it in the **Drawing** list. The list also lets you type its position, col
 width or text. Coordinates are pixels in the sprite's own image, from its top-left corner, exactly
 like `draw.rectangle(...)` in Pillow.
 
+**Delete a shape:** select it and press **Delete** (or Backspace) on the canvas, or click
+**Delete this …** under the Drawing list. With a sprite selected and no shape, Delete
+removes the game object (the designer asks first).
+
 **Picture: Choose…** lets the sprite start from a picture (it is copied into `assets/`).
 Shapes are drawn on top of it.
 
@@ -169,6 +173,25 @@ You can also run it from PyCharm as always.
 * **Open in PyCharm** buttons and double-clicks on issues jump to the right line. PyCharm
   opens your game's folder as a project (the first time it makes one for it), and the file
   inside that project.
+
+### Undo
+
+**↶ Undo** (Ctrl+Z, ⌘Z on a Mac) takes back the designer's last change to your code, and
+**↷ Redo** puts it back. It only undoes what the designer did: if you changed the same file in
+PyCharm since then, the designer will not throw your work away and says so. Use PyCharm's
+own undo for code you typed there.
+
+### Git
+
+When your game's folder is a git repository, the toolbar shows:
+
+* **Commit changes…** when something changed. It always commits *everything* in the folder
+  (new, changed and deleted files) with the message you type. Your `.venv` and caches are
+  never committed: the designer keeps them in `.gitignore`.
+* **Pull** and **Push** when the repository has a remote (for example on GitHub). Pull gets
+  the commits of others (commit your own changes first); Push sends yours. What git answers
+  appears under **Game output**. Logging in, merge conflicts and everything else: use
+  PyCharm's Git menu.
 
 ## 10. Issues
 

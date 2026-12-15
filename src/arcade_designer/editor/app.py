@@ -13,11 +13,12 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QLabel, QMainWindow, QMessageBox,
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDialog, QLabel, QMainWindow, QMessageBox,
                                QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
-from .. import codewriter as cw, environment
+from .. import codewriter as cw, environment, gitrepo
+from ..history import History, HistoryError, snapshot
 from .. import naming
 from ..analyzer import Placement, Project, analyze
 from ..preview import Preview, run_preview
@@ -122,6 +123,9 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         self.add_action = self._action(toolbar, "Add game object…", self.add_game_object, "Ctrl+N")
         toolbar.addSeparator()
+        self.undo_action = self._action(toolbar, "↶ Undo", self.undo, QKeySequence.StandardKey.Undo)
+        self.redo_action = self._action(toolbar, "↷ Redo", self.redo, QKeySequence.StandardKey.Redo)
+        toolbar.addSeparator()
         self.run_action = self._action(toolbar, "▶ Run game", self.run_game, "Ctrl+R")
         self.stop_action = self._action(toolbar, "■ Stop", self.stop_game, None)
         toolbar.addSeparator()
@@ -131,6 +135,25 @@ class MainWindow(QMainWindow):
         self.snap_action = self._action(toolbar, "Snap to 10 px", self._toggle_snap, None)
         self.snap_action.setCheckable(True)
         self.snap_action.setChecked(True)
+        toolbar.addSeparator()
+        self.commit_action = self._action(toolbar, "Commit changes…", self.commit_changes, None)
+        self.pull_action = self._action(toolbar, "Pull", self.pull, None)
+        self.push_action = self._action(toolbar, "Push", self.push, None)
+        self.commit_action.setToolTip("Save all your changes in git, with a message that says what you changed.")
+        self.pull_action.setToolTip("Get the commits from the remote repository (for example GitHub).")
+        self.push_action.setToolTip("Send your commits to the remote repository (for example GitHub).")
+        self.git_process: QProcess | None = None
+        self.git_timer = QTimer(self)
+        self.git_timer.setInterval(3000)
+        self.git_timer.timeout.connect(self._show_git)
+        self.git_timer.start()
+        self.history = History()
+        # Delete and Backspace only where they cannot mean "delete a character".
+        for widget in (self.canvas, self.hierarchy):
+            for key in (QKeySequence.StandardKey.Delete, QKeySequence(Qt.Key.Key_Backspace)):
+                shortcut = QShortcut(key, widget)
+                shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                shortcut.activated.connect(self.delete_selection)
         self.python_label = QLabel()
         self.statusBar().addPermanentWidget(self.python_label)
         self.venv_button = QPushButton(f"Create {environment.VENV} with arcade")
@@ -166,6 +189,124 @@ class MainWindow(QMainWindow):
             action.setEnabled(has_project)
         self.run_action.setEnabled(has_project and not running and self.project.main_file is not None)
         self.stop_action.setEnabled(running)
+        self._show_history()
+        self._show_git()
+
+    # ================================================================== undo
+
+    def _show_history(self) -> None:
+        for action, verb, label in ((self.undo_action, "Undo", self.history.undo_label),
+                                    (self.redo_action, "Redo", self.history.redo_label)):
+            action.setEnabled(label is not None)
+            action.setToolTip(f"{verb} {label}" if label else f"Nothing to {verb.lower()}")
+
+    def undo(self) -> None:
+        self._step(self.history.undo)
+
+    def redo(self) -> None:
+        self._step(self.history.redo)
+
+    def _step(self, step) -> None:
+        try:
+            done = step()
+        except HistoryError as error:
+            self._show_history()
+            self.show_message(str(error))
+            return
+        self.statusBar().showMessage(f"{done.label}: done" if step == self.history.redo else f"Undone: {done.label}", 4000)
+        self.reload_timer.stop()
+        self.reload()
+
+    # ================================================================== git
+
+    def _show_git(self) -> None:
+        folder = self.folder
+        repository = folder is not None and gitrepo.is_repository(folder)
+        busy = self.git_process is not None
+        try:
+            changes = repository and gitrepo.has_changes(folder)
+            remote = repository and gitrepo.remote(folder) is not None
+        except gitrepo.GitError:
+            changes = remote = False
+        self.commit_action.setVisible(bool(changes))
+        self.pull_action.setVisible(bool(remote))
+        self.push_action.setVisible(bool(remote))
+        for action in (self.commit_action, self.pull_action, self.push_action):
+            action.setEnabled(not busy)
+
+    def commit_changes(self) -> None:
+        if self.folder is None:
+            return
+        message, ok = QInputDialog.getText(self, "Commit changes",
+                                           "What did you change? (for example: Ball bounces off the walls)")
+        if not ok:
+            return
+        try:
+            gitrepo.commit_all(self.folder, message)
+        except gitrepo.GitError as error:
+            self.show_message(f"Could not commit.\n\n{error}")
+        else:
+            self.statusBar().showMessage("Committed all changes.", 4000)
+        self._show_git()
+
+    def pull(self) -> None:
+        if self.folder is None:
+            return
+        try:
+            if gitrepo.has_changes(self.folder):
+                self.show_message("Commit your changes first, then pull.")
+                return
+            arguments = gitrepo.pull_arguments(self.folder)
+        except gitrepo.GitError as error:
+            self.show_message(str(error))
+            return
+        self._run_git(arguments, "Pull")
+
+    def push(self) -> None:
+        if self.folder is None:
+            return
+        try:
+            arguments = gitrepo.push_arguments(self.folder)
+        except gitrepo.GitError as error:
+            self.show_message(str(error))
+            return
+        if self.folder is not None and gitrepo.has_changes(self.folder):
+            self.statusBar().showMessage("Pushing only what is committed: commit your other changes first.", 6000)
+        self._run_git(arguments, "Push")
+
+    def _run_git(self, arguments: list[str], verb: str) -> None:
+        if self.git_process is not None:
+            return
+        process = QProcess(self)
+        process.setWorkingDirectory(str(self.folder))
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        environment_ = process.processEnvironment()
+        for key, value in gitrepo.environment().items():
+            environment_.insert(key, value)
+        process.setProcessEnvironment(environment_)
+        self.git_process = process
+        self.output.appendPlainText(f"$ git {' '.join(arguments)}")
+        self.output_dock.raise_()
+        self.statusBar().showMessage(f"{verb}ing…")
+        process.finished.connect(lambda code, _status: self._git_finished(verb, code))
+        process.start("git", arguments)
+        self._show_git()
+
+    def _git_finished(self, verb: str, code: int) -> None:
+        process, self.git_process = self.git_process, None
+        output = bytes(process.readAll()).decode(errors="replace").strip()
+        process.deleteLater()
+        if output:
+            self.output.appendPlainText(output)
+        if code == 0:
+            self.statusBar().showMessage(f"{verb} done.", 4000)
+        else:
+            self.statusBar().clearMessage()
+            self.show_message(f"{verb} did not work.\n\n{gitrepo.explain(output)}")
+        if verb == "Pull":
+            self.history.clear()  # the code now comes from elsewhere: the designer's steps no longer fit
+            self.reload()
+        self._show_git()
 
     def _toggle_snap(self, on: bool) -> None:
         self.canvas.snap = 10 if on else 1
@@ -200,6 +341,7 @@ class MainWindow(QMainWindow):
                 new_game = True
 
         self.folder = folder
+        self.history.clear()
         self.last_good = None
         self.selection = None
         self.canvas._fitted_size = None
@@ -452,7 +594,9 @@ class MainWindow(QMainWindow):
         changes = cw.ChangeSet()
         try:
             result = operation(changes, self.project, *args, **kwargs)
+            before = snapshot([*changes.files, *(target for _source, target in changes.copies)])
             changes.apply()
+            self.history.record(_edit_label(operation), before)
         except cw.EditError as error:
             self.show_message(str(error))
             return None
@@ -493,6 +637,19 @@ class MainWindow(QMainWindow):
             self.select(placement_key(placement) if placement else model_key(name))
             self.hierarchy.select_key(self._hierarchy_key())
 
+    def delete_selection(self) -> None:
+        """Delete or Backspace: remove the selected shape, or else the selected game object."""
+        placement = self._selected_placement()
+        if placement is None or self.project is None:
+            return
+        if self.primitive_index is not None:
+            self.remove_primitive(placement.view_class, self.primitive_index)
+            return
+        model = next((name for name in self.project.classes
+                      if naming.view_class_name(name) == placement.view_class), None)
+        if model is not None:
+            self.remove_game_object(model)
+
     def remove_game_object(self, name: str) -> None:
         answer = QMessageBox.question(
             self, "Remove game object",
@@ -507,8 +664,10 @@ class MainWindow(QMainWindow):
             names = ", ".join(f.name for f in existing)
             answer = QMessageBox.question(self, "Delete files", f"Also delete {names}? Any code you wrote there is lost.")
             if answer == QMessageBox.StandardButton.Yes:
+                before = snapshot(existing)
                 for file in existing:
                     file.unlink()
+                self.history.amend(before)  # one undo brings back the game object and its files
         self.reload()
 
     def add_binding(self) -> None:
@@ -647,3 +806,17 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+EDIT_LABELS = {
+    "add_game_object": "add game object", "remove_game_object": "remove game object",
+    "add_primitive": "add shape", "remove_primitive": "delete shape", "update_primitive": "change shape",
+    "set_slots": "change shape", "set_background": "change background", "set_window": "change window",
+    "fill_window": "fill the window", "add_binding": "add event", "remove_binding": "remove event",
+    "add_property": "add property", "remove_property": "remove property",
+}
+
+
+def _edit_label(operation) -> str:
+    name = getattr(operation, "__name__", "")
+    return EDIT_LABELS.get(name, name.replace("_", " ") if name and not name.startswith(("_", "edit", "<")) else "change")

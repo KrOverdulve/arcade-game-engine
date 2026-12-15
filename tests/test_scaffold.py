@@ -13,7 +13,7 @@ def test_init_writes_starter_project(tmp_path):
     written = init_project(tmp_path, title="Space Race", width=640, height=480)
 
     names = {p.relative_to(tmp_path).as_posix() for p in written}
-    assert names == {"game_model.py", "game_view.py", "game_controller.py", "assets/DejaVuSans.ttf",
+    assert names == {"game_model.py", "game_view.py", "game_controller.py", "assets/DejaVuSans.ttf", ".gitignore",
                      "assets/DejaVuSans-LICENSE.txt", CONFIG_FILE}
     assert is_initialized(tmp_path)
     assert json.loads((tmp_path / CONFIG_FILE).read_text())["version"] == 1

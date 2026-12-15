@@ -493,3 +493,34 @@ def test_new_game_object_can_fill_the_window(qapp, tmp_path):
     window.run_edit(cw.add_game_object, "Backdrop", x=320, y=240, width=640, height=480)
     assert cw.fills_window(window.project, window.project.placements[0])
     window.close()
+
+
+def test_undo_redo_and_delete_a_shape(qapp, tmp_path):
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Ship", x=400, y=300, width=100, height=80)
+    window.run_edit(cw.add_primitive, "ShipView", "rectangle", (10, 20, 50, 60), fill="royalblue")
+    view = tmp_path / "ship_view.py"
+    assert "draw.rectangle" in view.read_text()
+    assert window.undo_action.isEnabled() and window.undo_action.toolTip() == "Undo add shape"
+
+    # Delete key with the shape selected on the canvas.
+    placement = window.project.placements[0]
+    from arcade_designer.editor.panels import placement_key
+    window.select(placement_key(placement))
+    window.primitive_index = 0
+    window.delete_selection()
+    assert "draw.rectangle" not in view.read_text()
+
+    window.undo()
+    assert "draw.rectangle" in view.read_text()
+    window.redo()
+    assert "draw.rectangle" not in view.read_text()
+
+    # Undo all the way: the game object and its files are gone again.
+    window.undo()
+    window.undo()
+    window.undo()
+    assert not view.exists() and "Ship" not in (tmp_path / "game_model.py").read_text()
+    assert not window.undo_action.isEnabled()
+    window.close()

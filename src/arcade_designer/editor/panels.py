@@ -371,7 +371,13 @@ class PropertiesPanel(QScrollArea):
         layout.addWidget(shapes)
 
         if selected is not None and selected < len(drawing.primitives):
-            self._primitive_editor(layout, view_class, drawing.primitives[selected])
+            primitive = drawing.primitives[selected]
+            remove = QPushButton(f"Delete this {primitive.kind}")
+            remove.setToolTip("Removes its line from refresh(). Delete or Backspace on the canvas does the same; "
+                              "Undo (Ctrl+Z) brings it back.")
+            remove.clicked.connect(lambda: self.editor.remove_primitive(view_class, primitive.index))
+            layout.addWidget(remove)
+            self._primitive_editor(layout, view_class, primitive)
 
     def _primitive_editor(self, layout: QVBoxLayout, view_class: str, primitive: Primitive) -> None:
         form = QFormLayout()
@@ -412,9 +418,6 @@ class PropertiesPanel(QScrollArea):
                 lambda: update(width=width.value() or None) if (width.value() or None) != primitive.width else None)
             form.addRow("line width", width)
 
-        remove = QPushButton(f"Remove this {primitive.kind}")
-        remove.clicked.connect(lambda: self.editor.remove_primitive(view_class, index))
-        layout.addWidget(remove)
 
     def _color_row(self, primitive: Primitive, name: str, update) -> QWidget:
         row = QWidget()
