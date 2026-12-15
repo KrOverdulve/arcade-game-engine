@@ -25,7 +25,7 @@ from ..scaffold import CONFIG_FILE, adopt_project, init_project, is_initialized,
 from .canvas import Canvas
 from .dialogs import BindingDialog, GameObjectDialog
 from .panels import (WINDOW, EventsPanel, HierarchyPanel, IssuesPanel, PropertiesPanel, ShapesPalette,
-                     model_key, placement_key)
+                     model_key, placement_key, shape_key)
 from .support import open_in_editor, parse_color
 
 RELOAD_DELAY_MS = 300
@@ -256,7 +256,7 @@ class MainWindow(QMainWindow):
         self.events.show_project(project)
         if self.selection is not None and not self._selection_exists(self.selection):
             self.selection = None
-        self.hierarchy.select_key(self.selection)
+        self.hierarchy.select_key(self._hierarchy_key())
         self.properties.show_key(project, self.selection)
         self._show_issues()
         self._update_actions()
@@ -332,6 +332,11 @@ class MainWindow(QMainWindow):
     # ================================================================== selection
 
     def select(self, key) -> None:
+        if key and key[0] == "shape":  # a shape in the hierarchy: its game object, then the shape
+            _kind, variable, index = key
+            self.select(("placement", variable))
+            self.select_primitive(index)
+            return
         if key != self.selection:
             self.primitive_index = None
         self.selection = key
@@ -351,8 +356,14 @@ class MainWindow(QMainWindow):
             return
         self.primitive_index = index
         self._show_primitive_outlines()
+        self.hierarchy.select_key(self._hierarchy_key())
         # Rebuild the properties after the list's signal has finished.
         QTimer.singleShot(0, lambda: self.properties.show_key(self.project, self.selection))
+
+    def _hierarchy_key(self):
+        if self.selection and self.selection[0] == "placement" and self.primitive_index is not None:
+            return shape_key(self.selection, self.primitive_index)
+        return self.selection
 
     def _canvas_selection(self, placement: Placement | None) -> None:
         if placement is None:
@@ -364,7 +375,7 @@ class MainWindow(QMainWindow):
         if placement_key(placement) != self.selection:
             self.primitive_index = None
         self.selection = placement_key(placement)
-        self.hierarchy.select_key(self.selection)
+        self.hierarchy.select_key(self._hierarchy_key())
         self.properties.show_key(self.project, self.selection)
         self._show_primitive_outlines()
 
@@ -416,7 +427,7 @@ class MainWindow(QMainWindow):
             variable = f"{naming.snake_case(name)}_view"
             placement = next((p for p in self.project.placements if p.variable == variable), None)
             self.select(placement_key(placement) if placement else model_key(name))
-            self.hierarchy.select_key(self.selection)
+            self.hierarchy.select_key(self._hierarchy_key())
 
     def remove_game_object(self, name: str) -> None:
         answer = QMessageBox.question(

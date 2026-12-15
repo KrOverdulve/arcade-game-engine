@@ -38,6 +38,25 @@ def model_key(class_name: str) -> tuple[str, str]:
     return ("model", class_name)
 
 
+def shape_key(placement_selection: tuple, index: int) -> tuple:
+    """A shape of a game object in the hierarchy: ("shape", variable, index)."""
+    return ("shape", placement_selection[1], index)
+
+
+def shape_label(primitive: Primitive) -> str:
+    """``circle  radius = self.model.count * 5``: the kind, and what follows the model."""
+    label = primitive.kind
+    slots = primitive.slots or {}
+    if "text" in slots and slots["text"].plain:
+        label += f' "{slots["text"].value}"'
+    bound = [f"{name} = {slot.code}" for name, slot in slots.items() if not slot.plain]
+    if bound:
+        label += "  " + ", ".join(bound)
+    elif primitive.color("fill"):
+        label += f"  {primitive.color('fill')}"
+    return label
+
+
 def model_class_of(project: Project, placement: Placement) -> ClassInfo | None:
     view = project.classes.get(placement.view_class)
     if view is None or "model" not in view.members:
@@ -71,6 +90,11 @@ class HierarchyPanel(QTreeWidget):
             item = self._add(view, label + ("" if placement.movable else "  \N{LOCK}"), placement_key(placement))
             if placement.computed:
                 item.setToolTip(0, f"Created in a loop or if (line {placement.line}).")
+            info = project.classes.get(placement.view_class)
+            if placement.variable and info is not None and info.drawing is not None:
+                for primitive in info.drawing.primitives:
+                    shape = self._add(item, shape_label(primitive), shape_key(placement_key(placement), primitive.index))
+                    shape.setToolTip(0, f"{placement.view_class}.refresh(), line {primitive.line}")
 
         models = self._add(None, "Model", None)
         if project.main_model:
@@ -109,6 +133,8 @@ class HierarchyPanel(QTreeWidget):
     def select_key(self, key) -> None:
         self._updating = True
         self.clearSelection()
+        if key and key[0] == "shape" and key not in self._keys:
+            key = ("placement", key[1])
         if key in self._keys:
             self._keys[key].setSelected(True)
             self.scrollToItem(self._keys[key])

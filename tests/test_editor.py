@@ -379,3 +379,29 @@ def test_shape_follows_the_model_with_autocomplete(qapp, tmp_path):
     fields["radius"].editingFinished.emit()
     assert messages and "Counter has no property lives" in messages[0]
     window.close()
+
+
+def test_a_shape_of_size_zero_can_be_found(qapp, tmp_path):
+    """count starts at 0, so radius = count * 5 draws nothing; the designer still shows and lists it."""
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Circle", x=400, y=300, width=380, height=340)
+    window.run_edit(cw.add_property, "Circle", "count", "int", "0")
+    window.run_edit(cw.add_primitive, "CircleView", "circle", (185, 135, 225, 175), fill="red")
+    window.run_edit(cw.set_slots, "CircleView", 0, {"radius": cw.Expression("self.model.count * 5")})
+    wait_for_preview(window)
+
+    # The hierarchy lists the shape under its game object; clicking it selects both.
+    labels = {window.hierarchy._keys[k].text(0): k for k in window.hierarchy._keys}
+    assert "circle  radius = self.model.count * 5" in labels
+    window.select(labels["circle  radius = self.model.count * 5"])
+    assert window.selection == ("placement", "circle_view") and window.primitive_index == 0
+    assert window.hierarchy.selectedItems()[0].text(0) == "circle  radius = self.model.count * 5"
+
+    # On the canvas it is drawn with size 0, but has a marker that can be clicked.
+    [item] = sprite_items(window)
+    assert item.primitive_bounds == [(205, 155, 205, 155)] and item._empty(0)
+    rect = item._display_rect(0)
+    assert rect.width() >= 14 and rect.height() >= 14
+    assert item.shape_at(rect.center()) == 0
+    window.close()

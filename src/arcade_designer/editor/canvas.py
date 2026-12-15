@@ -17,6 +17,7 @@ MIN_SIZE = 4
 PRIMITIVE_MIME = "application/x-arcade-primitive"
 SHAPE_HANDLE = 8  # the handles of the selected shape, in item pixels
 SHAPE_GRID = 5  # shapes snap to 5 image pixels while snapping is on
+MIN_SHAPE = 20  # a shape is at least this big on the canvas (item pixels), so it can be clicked
 
 
 class SpriteItem(QGraphicsObject):
@@ -126,9 +127,16 @@ class SpriteItem(QGraphicsObject):
             return None
         left, top, right, bottom = self.primitive_bounds[index]
         rect = QRectF(self.to_item(min(left, right), min(top, bottom)), self.to_item(max(left, right), max(top, bottom)))
-        if rect.width() < 6 or rect.height() < 6:
-            rect.adjust(-3, -3, 3, 3)  # a flat line or an empty circle: still visible and easy to grab
-        return rect
+        # A flat line, or a circle whose radius is 0 right now (count * 5 with count 0):
+        # still visible and easy to grab.
+        grow_x, grow_y = max(0.0, MIN_SHAPE - rect.width()) / 2, max(0.0, MIN_SHAPE - rect.height()) / 2
+        return rect.adjusted(-grow_x, -grow_y, grow_x, grow_y)
+
+    def _empty(self, index: int) -> bool:
+        """Drawn with no size at all: the model makes it 0 at the start (or it was not drawn)."""
+        box = self.primitive_bounds[index]
+        return box is not None and abs(box[2] - box[0]) < 1 and abs(box[3] - box[1]) < 1 \
+            and self.primitives[index].kind != "text"
 
     def _line_points(self, index: int) -> tuple[QPointF, QPointF] | None:
         """A line's two ends, when both are plain numbers (a line may go up or down)."""
@@ -156,7 +164,16 @@ class SpriteItem(QGraphicsObject):
             painter.setPen(pen)
             painter.setBrush(QColor(208, 27, 132, 40) if self._shape_drag and highlighted else Qt.BrushStyle.NoBrush)
             points = self._line_points(index) if self.primitives[index].kind == "line" else None
-            if points:
+            if self._empty(index):
+                # Nothing to see in the game right now; show where it is, so it can be found.
+                pen.setStyle(Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawEllipse(rect)
+                painter.drawLine(rect.center() - QPointF(3, 0), rect.center() + QPointF(3, 0))
+                painter.drawLine(rect.center() - QPointF(0, 3), rect.center() + QPointF(0, 3))
+                painter.setFont(QFont(painter.font().family(), 8))
+                painter.drawText(rect.bottomRight() + QPointF(2, 0), "size 0")
+            elif points:
                 painter.drawLine(*points)
             else:
                 painter.drawRect(rect)
