@@ -334,3 +334,48 @@ def test_window_switches_are_checkboxes(qapp, tmp_path):
     resizable.setChecked(False)
     assert "resizable" not in (tmp_path / "game_controller.py").read_text()
     window.close()
+
+
+def test_shape_follows_the_model_with_autocomplete(qapp, tmp_path):
+    from arcade_designer.editor.expression_field import ExpressionField
+
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.run_edit(cw.add_game_object, "Counter", x=400, y=300, width=100, height=100)
+    window.run_edit(cw.add_property, "Counter", "count", "int", "4")
+    window.run_edit(cw.add_primitive, "CounterView", "circle", (30, 30, 70, 70), fill="red")
+    wait_for_preview(window)
+    window.select(("placement", "counter_view"))
+    window.select_primitive(0)
+    qapp.processEvents()
+
+    fields = {f.slot.name: f for f in window.properties.widget().findChildren(ExpressionField)}
+    assert [fields[n].text() for n in ("x", "y", "radius")] == ["50", "50", "20"]
+
+    # Typing part of a name offers the model's properties; choosing one completes it.
+    radius = fields["radius"]
+    radius.setText("= cou")
+    radius.setCursorPosition(len(radius.text()))
+    radius._suggest()
+    assert radius.completer_.completionCount() >= 1
+    assert radius.completer_.currentCompletion() == "self.model.count"
+    radius._insert("self.model.count")
+    assert radius.text() == "= self.model.count"
+    radius.setText("= self.model.count * 5")
+    radius.editingFinished.emit()
+    wait_for_preview(window)
+    assert 'draw.circle((50, 50), self.model.count * 5, fill="red")' in (tmp_path / "counter_view.py").read_text()
+
+    # The outline follows what was really drawn: radius 4 * 5 = 20 around (50, 50).
+    [item] = sprite_items(window)
+    assert item.primitive_bounds == [(30, 30, 70, 70)]
+
+    # A mistake is explained, and nothing is written.
+    messages = []
+    window.show_message = messages.append
+    fields = {f.slot.name: f for f in window.properties.widget().findChildren(ExpressionField)}
+    assert fields["radius"].text() == "= self.model.count * 5"
+    fields["radius"].setText("= self.model.lives")
+    fields["radius"].editingFinished.emit()
+    assert messages and "Counter has no property lives" in messages[0]
+    window.close()

@@ -49,7 +49,9 @@ def main() -> None:
         view.refresh()
 
         result["model"] = _public_state(model)
-        for index, sprite in enumerate(_sprites_of(view, arcade)):
+        sprites = _sprites_of(view, arcade)
+        shapes = _record_shapes(sprites, folder_path)
+        for index, sprite in enumerate(sprites):
             image_file = None
             texture = sprite.texture
             if texture is not None and texture.image is not None:
@@ -68,12 +70,91 @@ def main() -> None:
                 "image": image_file,
                 "file": file,
                 "line": line,
+                "shapes": shapes.get(id(sprite), []),
             })
     except BaseException as error:  # student code may raise anything, even SystemExit
         result["error"] = _describe_error(error, folder_path)
 
     result["seconds"] = round(time.perf_counter() - started, 3)
     (output_path / "preview.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
+SHAPES = ("rectangle", "rounded_rectangle", "ellipse", "circle", "line", "polygon", "regular_polygon",
+          "text", "arc", "chord", "pieslice", "point")
+
+
+def _record_shapes(sprites: list, folder: Path) -> dict[int, list[dict]]:
+    """Refresh every sprite once more and note where each ImageDraw call in its code really drew.
+
+    The result, per sprite, is a list of {"kind", "line", "bounds"}: bounds are
+    (left, top, right, bottom) in the sprite's image, also for shapes whose position
+    is computed from the model. Recording never changes what is drawn.
+    """
+    from PIL import ImageDraw
+
+    recorded: dict[int, list[dict]] = {}
+    current: list[dict] | None = None
+    originals = {name: getattr(ImageDraw.ImageDraw, name) for name in SHAPES if hasattr(ImageDraw.ImageDraw, name)}
+
+    def recorder(name, original):
+        def method(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
+            caller = sys._getframe(1)
+            if current is not None and _in_folder(caller.f_code.co_filename, folder):
+                try:
+                    bounds = _shape_bounds(self, name, args, kwargs)
+                except Exception:  # an unusual call: the outline is only a help
+                    bounds = None
+                if bounds is not None:
+                    current.append({"kind": name, "line": caller.f_lineno, "bounds": bounds})
+            return result
+        return method
+
+    for name, original in originals.items():
+        setattr(ImageDraw.ImageDraw, name, recorder(name, original))
+    try:
+        for sprite in sprites:
+            refresh = getattr(sprite, "refresh", None)
+            if callable(refresh):
+                current = recorded.setdefault(id(sprite), [])
+                try:
+                    refresh()
+                except Exception:
+                    recorded[id(sprite)] = []
+                current = None
+    finally:
+        for name, original in originals.items():
+            setattr(ImageDraw.ImageDraw, name, original)
+    return recorded
+
+
+def _shape_bounds(draw, name: str, args: tuple, kwargs: dict) -> list[float] | None:
+    xy = args[0] if args else kwargs.get("xy")
+    if name == "circle":
+        radius = args[1] if len(args) > 1 else kwargs["radius"]
+        x, y = xy
+        return [x - radius, y - radius, x + radius, y + radius]
+    if name == "regular_polygon":
+        x, y, radius = xy if len(xy) == 3 else (*xy[0], xy[1])
+        return [x - radius, y - radius, x + radius, y + radius]
+    if name == "text":
+        text = args[1] if len(args) > 1 else kwargs.get("text", "")
+        options = {k: kwargs[k] for k in ("font", "anchor", "spacing", "align", "direction", "features",
+                                          "language", "stroke_width", "font_size") if k in kwargs}
+        return list(draw.textbbox(xy, text, **options))
+    points = _points(xy)
+    if not points:
+        return None
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def _points(xy) -> list[tuple[float, float]]:
+    """Pillow's coordinate forms: [(x, y), ...] or [x, y, ...] -> a list of points."""
+    values = list(xy)
+    if values and isinstance(values[0], (tuple, list)):
+        return [(float(p[0]), float(p[1])) for p in values]
+    return [(float(values[i]), float(values[i + 1])) for i in range(0, len(values) - 1, 2)]
 
 
 def _creation_site(sprite, folder: Path) -> tuple[str | None, int | None]:

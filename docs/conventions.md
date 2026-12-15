@@ -142,6 +142,14 @@ def refresh(self):
 ```
 
 * Coordinates are Pillow's: pixels in the sprite's image, from its top-left corner.
+* Each editable primitive has named slots: `left top right bottom` (rectangle, ellipse),
+  `x1 y1 x2 y2` (line), `x y radius` (circle), `x y text` (text). A slot is a plain value
+  or an expression (`draw.circle((50, 50), self.model.count * 5)`). Expressions the
+  designer writes may read `self.model...` properties, the view's members and refresh()'s
+  variables, with arithmetic and `int float str round abs min max len`; method calls are
+  refused (rule 2). Dragging changes only plain slots.
+* The preview records where each ImageDraw call really drew, so computed shapes get a
+  correct outline on the canvas.
 * New shapes go just before `self.texture = ...`, so they are drawn on top.
 * Shapes with plain numbers can be edited; shapes that depend on the model
   (`draw.circle(..., self.model.teller * 2, ...)`) or are drawn in a loop are shown but

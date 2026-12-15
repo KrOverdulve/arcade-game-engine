@@ -9,7 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsObject, QGraphicsRectItem, QGraphicsScene,
                                QGraphicsView, QStyleOptionGraphicsItem, QWidget)
 
-from ..drawing import Primitive
+from ..drawing import X_SLOTS, Y_SLOTS, Primitive
 from ..preview import PreviewSprite
 
 HANDLE = 10
@@ -120,32 +120,33 @@ class SpriteItem(QGraphicsObject):
         sx, sy = self.image_scale()
         return QPointF(x * sx, y * sy)
 
-    def _extent_rect(self, index: int) -> QRectF | None:
-        """Where shape ``index`` is, in item pixels; also while it is being dragged."""
-        if index >= len(self.primitives) or self.primitive_bounds[index] is None:
+    def _display_rect(self, index: int) -> QRectF | None:
+        """Where shape ``index`` is, in item pixels: where the preview saw it drawn, or where a drag puts it."""
+        if index >= len(self.primitive_bounds) or self.primitive_bounds[index] is None:
             return None
-        primitive = self.primitives[index]
-        extent = primitive.extent
-        bounds = self.primitive_bounds[index]
-        if extent is None:
-            return None
-        if primitive.bounds is not None and bounds != primitive.bounds:
-            # Dragging: the extent follows the bounds being edited.
-            original = primitive.bounds
-            if primitive.kind == "text":
-                dx, dy = bounds[0] - original[0], bounds[1] - original[1]
-                extent = (extent[0] + dx, extent[1] + dy, extent[2] + dx, extent[3] + dy)
-            else:
-                left, top, right, bottom = bounds
-                extent = (min(left, right), min(top, bottom), max(left, right), max(top, bottom))
-        rect = QRectF(self.to_item(extent[0], extent[1]), self.to_item(extent[2], extent[3]))
+        left, top, right, bottom = self.primitive_bounds[index]
+        rect = QRectF(self.to_item(min(left, right), min(top, bottom)), self.to_item(max(left, right), max(top, bottom)))
         if rect.width() < 6 or rect.height() < 6:
-            rect.adjust(-3, -3, 3, 3)  # a flat line: still visible and easy to grab
+            rect.adjust(-3, -3, 3, 3)  # a flat line or an empty circle: still visible and easy to grab
         return rect
+
+    def _line_points(self, index: int) -> tuple[QPointF, QPointF] | None:
+        """A line's two ends, when both are plain numbers (a line may go up or down)."""
+        values = self._values(index)
+        if all(name in values for name in ("x1", "y1", "x2", "y2")):
+            return self.to_item(values["x1"], values["y1"]), self.to_item(values["x2"], values["y2"])
+        return None
+
+    def _values(self, index: int) -> dict[str, float]:
+        """The plain-number slots of a shape, with the drag applied while one is going on."""
+        if self._shape_drag is not None and self._shape_drag["index"] == index:
+            return self._shape_drag["values"]
+        slots = self.primitives[index].slots if index < len(self.primitives) else None
+        return {n: float(s.value) for n, s in (slots or {}).items() if s.plain and n != "text"}
 
     def _paint_primitives(self, painter: QPainter) -> None:
         for index in range(len(self.primitive_bounds)):
-            rect = self._extent_rect(index)
+            rect = self._display_rect(index)
             if rect is None:
                 continue
             highlighted = index == self.highlighted
@@ -154,9 +155,9 @@ class SpriteItem(QGraphicsObject):
             pen.setCosmetic(True)
             painter.setPen(pen)
             painter.setBrush(QColor(208, 27, 132, 40) if self._shape_drag and highlighted else Qt.BrushStyle.NoBrush)
-            if index < len(self.primitives) and self.primitives[index].kind == "line":
-                left, top, right, bottom = self.primitive_bounds[index]
-                painter.drawLine(self.to_item(left, top), self.to_item(right, bottom))
+            points = self._line_points(index) if self.primitives[index].kind == "line" else None
+            if points:
+                painter.drawLine(*points)
             else:
                 painter.drawRect(rect)
             if highlighted:
@@ -167,40 +168,42 @@ class SpriteItem(QGraphicsObject):
 
     # ------------------------------------------------------------ shapes
 
-    def _shape_editable(self, index: int) -> bool:
-        return (index < len(self.primitives) and self.primitives[index].editable
-                and self.primitive_bounds[index] is not None)
-
     def _shape_handles(self, index: int) -> dict[str, QRectF]:
-        """The resize handles of a shape: the corners its code stores, so dragging one keeps the other."""
-        if not self._shape_editable(index) or self.primitives[index].kind == "text":
+        """The resize handles of a shape: only for corners (or a radius) that are plain numbers in the code."""
+        if index >= len(self.primitives) or not self.primitives[index].editable:
             return {}
-        left, top, right, bottom = self.primitive_bounds[index]
-        corners = {"end": (right, bottom)}
-        if self.primitives[index].kind != "circle":  # a circle grows from its top-left corner
-            corners["start"] = (left, top)
+        kind = self.primitives[index].kind
+        values = self._values(index)
+        points: dict[str, tuple[float, float]] = {}
+        if kind == "circle":
+            box = self.primitive_bounds[index]
+            if "radius" in values and box is not None:
+                points["radius"] = (box[2], (box[1] + box[3]) / 2)  # the circle's right side
+        elif kind in ("rectangle", "ellipse", "line"):
+            first, second = (("x1", "y1"), ("x2", "y2")) if kind == "line" else (("left", "top"), ("right", "bottom"))
+            for name, (x, y) in (("start", first), ("end", second)):
+                if x in values and y in values:
+                    points[name] = (values[x], values[y])
         handles = {}
-        for name, (x, y) in corners.items():
+        for name, (x, y) in points.items():
             point = self.to_item(x, y)
             handles[name] = QRectF(point.x() - SHAPE_HANDLE / 2, point.y() - SHAPE_HANDLE / 2,
                                    SHAPE_HANDLE, SHAPE_HANDLE)
         return handles
 
     def shape_at(self, local: QPointF) -> int | None:
-        """The editable shape under ``local`` (item pixels): the selected one first, then the smallest.
+        """The shape under ``local`` (item pixels): the selected one first, then the smallest.
 
         A shape that fills the whole sprite, like a background, only counts once it is selected
         (in the shape list), so the sprite itself stays easy to drag.
         """
-        if self.highlighted is not None and self._shape_editable(self.highlighted):
-            rect = self._extent_rect(self.highlighted)
+        if self.highlighted is not None:
+            rect = self._display_rect(self.highlighted)
             if rect is not None and rect.contains(local):
                 return self.highlighted
         best, best_area = None, None
         for index in range(len(self.primitive_bounds)):
-            if not self._shape_editable(index):
-                continue
-            rect = self._extent_rect(index)
+            rect = self._display_rect(index)
             if rect is None or not rect.contains(local):
                 continue
             if rect.width() >= self.item_width - 1 and rect.height() >= self.item_height - 1:
@@ -225,46 +228,58 @@ class SpriteItem(QGraphicsObject):
             index = self.shape_at(local)
             if index is None:
                 return False
-            mode = "move"
+            mode = "move" if index < len(self.primitives) and self.primitives[index].movable else "select"
         if index != self.highlighted:
             self.highlighted = index
             self.canvas.primitive_selected.emit(self.placement, index)
-        self._shape_drag = dict(index=index, mode=mode, start=self.to_image(local),
-                                bounds=self.primitive_bounds[index])
+        values = self._values(index)
+        self._shape_drag = dict(index=index, mode=mode, start=self.to_image(local), values=dict(values),
+                                original=dict(values), bounds=self.primitive_bounds[index])
         self.update()
         return True
 
     def _drag_shape(self, local: QPointF) -> None:
         drag = self._shape_drag
+        if drag["mode"] == "select":
+            return  # computed from the model: selected, but the code decides where it is
         grid = SHAPE_GRID if self.canvas.snap > 1 else 1
         x, y = self.to_image(local)
+        original, values = drag["original"], dict(drag["original"])
         left, top, right, bottom = drag["bounds"]
-        kind = self.primitives[drag["index"]].kind
         if drag["mode"] == "move":
-            # Snap the shape's first corner (for text: where it starts), keep its size.
-            dx = round((left + x - drag["start"][0]) / grid) * grid - left
-            dy = round((top + y - drag["start"][1]) / grid) * grid - top
-            bounds = (left + dx, top + dy, right + dx, bottom + dy)
-        else:
+            # Snap the first x and y value (a corner, the centre or where text starts), keep the size.
+            first_x = next(n for n in ("left", "x1", "x") if n in original)
+            first_y = next(n for n in ("top", "y1", "y") if n in original)
+            dx = round((original[first_x] + x - drag["start"][0]) / grid) * grid - original[first_x]
+            dy = round((original[first_y] + y - drag["start"][1]) / grid) * grid - original[first_y]
+            for name in original:
+                values[name] = original[name] + (dx if name in X_SLOTS else dy if name in Y_SLOTS else 0)
+            box = (left + dx, top + dy, right + dx, bottom + dy)
+        elif drag["mode"] == "radius":
+            cx, cy = (left + right) / 2, (top + bottom) / 2
+            radius = max(1, round(max(abs(x - cx), abs(y - cy)) / grid) * grid)
+            values["radius"] = radius
+            box = (cx - radius, cy - radius, cx + radius, cy + radius)
+        else:  # a corner or an end
             x, y = round(x / grid) * grid, round(y / grid) * grid
-            if drag["mode"] == "start":
-                bounds = (x, y, right, bottom)
-            elif kind == "circle":
-                size = max(MIN_SIZE, abs(x - left), abs(y - top))
-                bounds = (left, top, left + size, top + size)
-            else:
-                bounds = (left, top, x, y)
-        self.primitive_bounds[drag["index"]] = tuple(float(v) for v in bounds)
+            kind = self.primitives[drag["index"]].kind
+            names = {("line", "start"): ("x1", "y1"), ("line", "end"): ("x2", "y2")}.get(
+                (kind, drag["mode"]), ("left", "top") if drag["mode"] == "start" else ("right", "bottom"))
+            values[names[0]], values[names[1]] = x, y
+            corners = [(left, top), (right, bottom)]
+            corners[0 if drag["mode"] == "start" else 1] = (x, y)
+            (x0, y0), (x1, y1) = corners
+            box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        drag["values"] = values
+        self.primitive_bounds[drag["index"]] = tuple(float(v) for v in box)
         self.update()
 
     def _finish_shape_drag(self) -> None:
         drag, self._shape_drag = self._shape_drag, None
-        bounds = self.primitive_bounds[drag["index"]]
         self.update()
-        if bounds != drag["bounds"]:
-            self.canvas.primitive_edited.emit(self.placement, drag["index"], tuple(round(v) for v in bounds))
-
-    # ------------------------------------------------------------ interaction
+        changed = {n: round(v) for n, v in drag["values"].items() if round(v) != round(drag["original"].get(n, v))}
+        if changed:
+            self.canvas.primitive_edited.emit(self.placement, drag["index"], changed)
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.canvas.snap > 1:
@@ -326,7 +341,7 @@ class Canvas(QGraphicsView):
     edited = Signal(object, float, float, float, float)  # placement, center x, center y, width, height
     primitive_dropped = Signal(object, str, float, float)  # placement, kind, x and y in the sprite's image
     primitive_selected = Signal(object, int)  # placement, index of the shape clicked inside it
-    primitive_edited = Signal(object, int, object)  # placement, index, new (left, top, right, bottom)
+    primitive_edited = Signal(object, int, object)  # placement, index, {slot name: new number}
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -405,7 +420,7 @@ class Canvas(QGraphicsView):
             if item._shape_drag is not None:
                 continue  # never pull a shape away from under the mouse
             item.primitives = list(primitives) if name == variable else []
-            item.primitive_bounds = [p.bounds for p in item.primitives]
+            item.primitive_bounds = [item.sprite.drawn_at(p.line) or p.extent for p in item.primitives]
             item.highlighted = highlighted if name == variable else None
             item.update()
 

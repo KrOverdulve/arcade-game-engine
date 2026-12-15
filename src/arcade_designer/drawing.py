@@ -9,8 +9,12 @@ The course draws subviews with Pillow (chapter 2 and 7.3.2)::
         self.texture = arcade.Texture(image)
 
 Coordinates are Pillow's: (0, 0) is the top-left corner of the sprite's image.
-A primitive whose position is plain numbers can be edited in the designer;
-one that depends on the model (``radius`` above) is shown but left to the code.
+
+Each primitive the designer can edit has named *slots*: the numbers (and text)
+that make up its call. A circle has ``x``, ``y`` and ``radius``; a rectangle
+``left``, ``top``, ``right`` and ``bottom``; a text ``x``, ``y`` and ``text``.
+A slot holds either a plain value, which the designer can drag, or an expression
+that reads the model (``self.model.count * 5``), which follows the game.
 """
 
 import ast
@@ -23,6 +27,44 @@ import libcst as cst
 PRIMITIVES = {"rectangle", "rounded_rectangle", "ellipse", "circle", "line", "polygon", "regular_polygon",
               "text", "arc", "chord", "pieslice", "point"}
 EDITABLE = ("rectangle", "ellipse", "circle", "line", "text")
+
+# The slots of each editable kind, in the order they appear in the call.
+SLOT_NAMES = {
+    "rectangle": ("left", "top", "right", "bottom"),
+    "ellipse": ("left", "top", "right", "bottom"),
+    "line": ("x1", "y1", "x2", "y2"),
+    "circle": ("x", "y", "radius"),
+    "text": ("x", "y", "text"),
+}
+X_SLOTS = {"left", "right", "x1", "x2", "x"}
+Y_SLOTS = {"top", "bottom", "y1", "y2", "y"}
+
+
+@dataclass
+class Slot:
+    """One value of a primitive: plain (a number, or a string for text) or an expression."""
+
+    name: str
+    code: str
+
+    @property
+    def value(self):
+        """The plain number or string, or None when the slot is an expression."""
+        try:
+            value = ast.literal_eval(self.code)
+        except (ValueError, SyntaxError):
+            return None
+        if self.name == "text":
+            return value if isinstance(value, str) else None
+        return value if _is_number(value) else None
+
+    @property
+    def plain(self) -> bool:
+        return self.value is not None
+
+    @property
+    def positional(self) -> bool:
+        return self.name in X_SLOTS or self.name in Y_SLOTS
 
 
 @dataclass
@@ -40,6 +82,42 @@ class Primitive:
             return ast.literal_eval(self.arguments[position])
         except (ValueError, SyntaxError):
             return None
+
+    @property
+    def slots(self) -> dict[str, Slot] | None:
+        """The named values of the call, or None when the designer does not understand its shape.
+
+        Understood: ``(l, t, r, b)`` and ``((l, t), (r, b))`` for boxes and lines,
+        ``(x, y), radius`` for circles and ``(x, y), text`` for text.
+        """
+        layout = _layout(self)
+        if layout is None:
+            return None
+        _form, codes = layout
+        return {name: Slot(name, code) for name, code in zip(SLOT_NAMES[self.kind], codes)}
+
+    def arguments_with(self, values: dict[str, str]) -> list[str]:
+        """The positional arguments as code after replacing some slots, in the form the code had."""
+        layout = _layout(self)
+        if layout is None:
+            raise ValueError(f"The designer does not understand this {self.kind}.")
+        form, codes = layout
+        named = dict(zip(SLOT_NAMES[self.kind], codes))
+        named.update(values)
+        new = [named[name] for name in SLOT_NAMES[self.kind]]
+        if form == "flat":
+            first = [f"({', '.join(new[:4])})"]
+        elif form == "pairs":
+            first = [f"(({new[0]}, {new[1]}), ({new[2]}, {new[3]}))"]
+        else:  # point + one more argument
+            first = [f"({new[0]}, {new[1]})", new[2]]
+        return first + self.arguments[len(first):]
+
+    @property
+    def movable(self) -> bool:
+        """Every position slot is a plain number: the designer can drag the whole primitive."""
+        slots = self.slots
+        return bool(slots) and self.kind in EDITABLE and all(s.plain for s in slots.values() if s.positional)
 
     @property
     def bounds(self) -> tuple[float, float, float, float] | None:
@@ -75,7 +153,8 @@ class Primitive:
 
     @property
     def editable(self) -> bool:
-        return self.kind in EDITABLE and self.bounds is not None
+        """The designer understands the call, so each slot can be edited (as a value or expression)."""
+        return self.kind in EDITABLE and self.slots is not None
 
     @property
     def text(self) -> str | None:
@@ -107,6 +186,7 @@ class Drawing:
     texture_line: int | None = None  # self.texture = arcade.Texture(image)
     background_code: str | None = None  # Image.new's colour, as code: (255, 255, 255, 0), "navy", ...
     primitives: list[Primitive] = field(default_factory=list)
+    local_names: list[str] = field(default_factory=list)  # variables refresh() assigns: radius = ...
 
     @property
     def background(self) -> str | None:
@@ -154,6 +234,8 @@ def read_drawing(refresh: cst.FunctionDef, code, line) -> Drawing:
         if isinstance(small, cst.Assign) and len(small.targets) == 1:
             target = code(small.targets[0].target)
             value = code(small.value)
+            if isinstance(small.targets[0].target, cst.Name) and target not in drawing.local_names:
+                drawing.local_names.append(target)
             if value.startswith(("Image.new(", "Image.open(")):
                 drawing.image_line = line(statement)
                 if value.startswith("Image.new(") and isinstance(small.value, cst.Call) and len(small.value.args) >= 3:
@@ -180,6 +262,37 @@ def read_drawing(refresh: cst.FunctionDef, code, line) -> Drawing:
                     options={a.keyword.value: code(a.value) for a in call.args if a.keyword is not None},
                 ))
     return drawing
+
+
+def _layout(primitive: Primitive) -> tuple[str, list[str]] | None:
+    """("flat" | "pairs" | "point", the slot codes) for an editable primitive's call."""
+    if primitive.kind not in SLOT_NAMES or not primitive.arguments:
+        return None
+    first = _elements(primitive.arguments[0])
+    if primitive.kind in ("circle", "text"):
+        if first is None or len(first) != 2 or len(primitive.arguments) < 2:
+            return None
+        return "point", first + [primitive.arguments[1]]
+    if first is None:
+        return None
+    if len(first) == 4:
+        return "flat", first
+    if len(first) == 2:
+        points = [_elements(code) for code in first]
+        if all(p is not None and len(p) == 2 for p in points):
+            return "pairs", points[0] + points[1]
+    return None
+
+
+def _elements(code: str) -> list[str] | None:
+    """``(a, b + 1)`` -> ["a", "b + 1"]: the elements of a tuple or list literal, as code."""
+    try:
+        node = ast.parse(code.strip(), mode="eval").body
+    except SyntaxError:
+        return None
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return None
+    return [ast.get_source_segment(code.strip(), element) for element in node.elts]
 
 
 def _first_call(node: cst.BaseExpression) -> cst.Call | None:

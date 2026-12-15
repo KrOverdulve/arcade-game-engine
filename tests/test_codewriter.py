@@ -467,6 +467,54 @@ def test_update_and_remove_primitives(game):
     assert "draw = ImageDraw.Draw(image)\n\n        self.texture" in (game / "ship_view.py").read_text()
 
 
+def test_circle_slots_and_model_expressions(game):
+    edit(game, cw.add_game_object, "Counter", x=100, y=100, width=100, height=100)
+    edit(game, cw.add_property, "Counter", "count", "int", "3")
+    edit(game, cw.add_primitive, "CounterView", "circle", (30, 30, 70, 70), fill="red")
+    edit(game, cw.add_primitive, "CounterView", "text", (10, 10, 10, 10), text="Hi")
+    [circle, label] = analyze(game).classes["CounterView"].drawing.primitives
+    assert {n: s.code for n, s in circle.slots.items()} == {"x": "50", "y": "50", "radius": "20"}
+
+    edit(game, cw.set_slots, "CounterView", 0, {"x": 40, "radius": cw.Expression("self.model.count * 5")})
+    edit(game, cw.set_slots, "CounterView", 1, {"text": cw.Expression("self.model.count")})
+    view = (game / "counter_view.py").read_text()
+    assert 'draw.circle((40, 50), self.model.count * 5, fill="red")' in view
+    assert "draw.text((10, 10), str(self.model.count), " in view  # text gets str()
+
+    [circle, label] = analyze(game).classes["CounterView"].drawing.primitives
+    assert circle.movable and not circle.slots["radius"].plain  # x and y are numbers: it can be dragged
+    edit(game, cw.set_slots, "CounterView", 1, {"text": "Score"})
+    assert 'draw.text((10, 10), "Score", ' in (game / "counter_view.py").read_text()
+
+    for wrong, message in [("self.model.lives", "Counter has no property lives"),
+                           ("self.model.count.bit_length()", "call the view may not make"),
+                           ("print(1)", "call the view may not make"),
+                           ("count * 2", "not known here"),
+                           ("self.model.count +", "not a valid Python expression")]:
+        with pytest.raises(cw.EditError, match=message):
+            edit(game, cw.set_slots, "CounterView", 0, {"radius": cw.Expression(wrong)})
+    with pytest.raises(cw.EditError, match="must be a number, not text"):
+        edit(game, cw.set_slots, "CounterView", 0, {"radius": cw.Expression('"big"')})
+
+
+def test_expressions_in_the_course_example(tmp_path):
+    from arcade_designer import view_expressions
+
+    teller = tmp_path / "c"
+    shutil.copytree(FIXTURES / "cirkel_teller", teller)
+    project = analyze(teller)
+    [circle, label] = project.classes["CirkelView"].drawing.primitives
+    assert {n: s.code for n, s in circle.slots.items()} == {"x": "cx", "y": "cy", "radius": "radius"}
+    assert not circle.movable and circle.editable
+    assert label.slots["text"].code == "str(self.model.teller)"
+
+    # The locals of refresh() and the model's properties can be used, and are offered for completion.
+    edit(teller, cw.set_slots, "CirkelView", 0, {"radius": cw.Expression("radius * 2 + self.model.teller")})
+    assert "draw.circle((cx, cy), radius * 2 + self.model.teller, " in (teller / "cirkelview.py").read_text()
+    offered = [n.code for n in view_expressions.names(analyze(teller), "CirkelView")]
+    assert "self.model.teller" in offered and "radius" in offered and "self.sprite_width" in offered
+
+
 def test_computed_primitives_are_locked(teller):
     with pytest.raises(cw.EditError, match="computed in code"):
         edit(teller, cw.update_primitive, "CirkelView", 0, bounds=(0, 0, 10, 10))

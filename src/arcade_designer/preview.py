@@ -36,6 +36,15 @@ class PreviewSprite:
     file: str | None
     line: int | None
     placement: Placement | None = None
+    shapes: list[dict] = field(default_factory=list)  # where refresh() drew: {"kind", "line", "bounds"}
+
+    def drawn_at(self, line: int) -> tuple[float, float, float, float] | None:
+        """Where the shape on ``line`` of refresh() was drawn, in the image (all of them, for a loop)."""
+        boxes = [s["bounds"] for s in self.shapes if s["line"] == line]
+        if not boxes:
+            return None
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes))
 
     @property
     def left(self) -> float:
@@ -125,7 +134,7 @@ def run_preview(
             width=item["width"], height=item["height"], angle=item["angle"],
             visible=item["visible"], alpha=item["alpha"],
             image=output / item["image"] if item["image"] else None,
-            file=item["file"], line=item["line"],
+            file=item["file"], line=item["line"], shapes=item.get("shapes", []),
         ))
     _link_placements(project, preview)
     return preview

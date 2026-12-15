@@ -15,7 +15,7 @@ from pathlib import Path
 
 import libcst as cst
 
-from . import naming
+from . import naming, view_expressions
 from .analyzer import ClassInfo, Placement, Project, Role
 from .drawing import EDITABLE, PRIMITIVES
 from .scaffold import render_template
@@ -1083,7 +1083,7 @@ def update_primitive(
     """Change a primitive in place; options the designer does not know about are kept."""
     info = _subview_drawing(project, view_class)
     primitive = _primitive(info, index)
-    if bounds is not None and not primitive.editable:
+    if bounds is not None and not (primitive.movable and primitive.bounds is not None):
         raise EditError(f"The position of this {primitive.kind} is computed in code (line {primitive.line}).")
 
     def edit(module, statements, draw_indexes):
@@ -1102,6 +1102,66 @@ def update_primitive(
                 continue
             code = None if value in (None, "") else (_color_code(value) if name != "width" else str(int(value)))
             args = _set_keyword(args, name, code)
+        new_call = call.with_changes(args=_fix_commas(args))
+        statements[draw_indexes[index]] = statement.with_changes(body=[small.with_changes(value=new_call)])
+        return statements
+
+    _refresh_edit(changes, info, edit)
+
+
+@dataclass(frozen=True)
+class Expression:
+    """A slot value that is code: ``Expression("self.model.count * 5")``."""
+
+    code: str
+
+
+def set_slots(changes: ChangeSet, project: Project, view_class: str, index: int,
+              values: dict[str, "float | str | Expression"]) -> None:
+    """Set named slots of a primitive (see :mod:`drawing`): ``{"radius": Expression("self.model.count * 5")}``.
+
+    A number is written as a number; for the ``text`` slot a str is plain text. An
+    :class:`Expression` is checked first (:mod:`view_expressions`): the view may only
+    read the model. A text expression that is not surely a string gets ``str(...)``.
+    """
+    info = _subview_drawing(project, view_class)
+    primitive = _primitive(info, index)
+    slots = primitive.slots
+    if slots is None:
+        raise EditError(f"The designer does not understand this {primitive.kind} (line {primitive.line}): "
+                        "change it in the code.")
+    codes: dict[str, str] = {}
+    for name, value in values.items():
+        if name not in slots:
+            raise EditError(f"A {primitive.kind} has no {name}; it has {', '.join(slots)}.")
+        if isinstance(value, Expression):
+            try:
+                code = view_expressions.check(project, view_class, value.code)
+            except view_expressions.ExpressionError as error:
+                raise EditError(str(error)) from None
+            if name == "text" and not view_expressions.is_text(code):
+                code = f"str({code})"
+            elif name != "text" and view_expressions.is_text(code):
+                raise EditError(f"The {name} must be a number, not text.")
+            codes[name] = code
+        elif name == "text":
+            codes[name] = cst.SimpleString(_quote(str(value))).value
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            codes[name] = _number(value)
+        else:
+            raise EditError(f"The {name} must be a number or an expression.")
+    if not codes:
+        return
+    arguments = primitive.arguments_with(codes)
+
+    def edit(module, statements, draw_indexes):
+        statement = statements[draw_indexes[index]]
+        small = _small(statement)
+        call: cst.Call = small.value
+        args = list(call.args)
+        positional = [i for i, a in enumerate(args) if a.keyword is None]
+        for position, code in enumerate(arguments):
+            args[positional[position]] = args[positional[position]].with_changes(value=cst.parse_expression(code))
         new_call = call.with_changes(args=_fix_commas(args))
         statements[draw_indexes[index]] = statement.with_changes(body=[small.with_changes(value=new_call)])
         return statements

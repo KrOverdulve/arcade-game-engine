@@ -15,10 +15,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QFile
                                QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import codewriter as cw
+from .. import codewriter as cw, view_expressions
 from ..analyzer import ClassInfo, Placement, Project, Role, Severity
-from ..drawing import EDITABLE, Primitive
+from ..drawing import Primitive
 from .canvas import primitive_mime
+from .expression_field import ExpressionField
 from .dialogs import MethodDialog, PropertyDialog
 from .support import color_expression, parse_color, parse_pil_color, pil_color
 
@@ -122,6 +123,11 @@ class HierarchyPanel(QTreeWidget):
 
 # ====================================================================== properties
 
+
+SLOT_LABELS = {
+    ("circle", "x"): "centre x", ("circle", "y"): "centre y",
+    ("line", "x1"): "start x", ("line", "y1"): "start y", ("line", "x2"): "end x", ("line", "y2"): "end y",
+}
 
 WINDOW_SWITCH_HELP = {
     "resizable": "The player can make the window bigger or smaller.",
@@ -311,6 +317,8 @@ class PropertiesPanel(QScrollArea):
                 text += f"  fill {primitive.color('fill')}"
             if not primitive.editable:
                 text += "  \N{LOCK} computed"
+            elif any(not slot.plain for slot in primitive.slots.values()):
+                text += "  = follows the model"
             item = QListWidgetItem(text)
             item.setToolTip(f"line {primitive.line}")
             shapes.addItem(item)
@@ -334,31 +342,22 @@ class PropertiesPanel(QScrollArea):
         def update(**values) -> None:
             self.editor.run_edit(cw.update_primitive, view_class, index, **values)
 
-        bounds = primitive.bounds
-        if bounds is not None and primitive.kind in EDITABLE:
-            names = ("x", "y") if primitive.kind == "text" else ("left", "top", "right", "bottom")
-            boxes = []
-            for name, value in zip(names, bounds):
-                box = _number_box(str(round(value)))
-                boxes.append(box)
-                form.addRow(name, box)
-
-            def changed() -> None:
-                values = [b.value() for b in boxes]
-                new = (values[0], values[1], values[0], values[1]) if len(values) == 2 else tuple(values)
-                if tuple(round(v) for v in new) != tuple(round(v) for v in bounds):
-                    update(bounds=new)
-
-            for box in boxes:
-                box.editingFinished.connect(changed)
+        slots = primitive.slots
+        if slots is not None:
+            names = view_expressions.names(self.editor.project, view_class)
+            for name, slot in slots.items():
+                field = ExpressionField(slot, names)
+                field.committed.connect(lambda value, name=name: self.editor.run_edit(
+                    cw.set_slots, view_class, index, {name: value}))
+                form.addRow(SLOT_LABELS.get((primitive.kind, name), name), field)
+            help_ = QLabel("Type = and an expression to make the shape follow the model, "
+                           "such as = self.model.count * 5. Ctrl+Space suggests names.")
+            help_.setWordWrap(True)
+            help_.setStyleSheet("color: #555")
+            form.addRow(help_)
         else:
-            form.addRow(QLabel(f"The position is computed in code (line {primitive.line})."))
-
-        if primitive.kind == "text":
-            text = QLineEdit(primitive.text or "")
-            text.setEnabled(primitive.text is not None)
-            text.editingFinished.connect(lambda: update(text=text.text()) if text.text() != primitive.text else None)
-            form.addRow("text", text)
+            form.addRow(QLabel(f"The designer does not understand this {primitive.kind}: "
+                               f"change it in the code (line {primitive.line})."))
 
         options = ["fill"] + ([] if primitive.kind in ("line", "text") else ["outline"])
         for name in options:

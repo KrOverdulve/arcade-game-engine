@@ -92,8 +92,23 @@ Shapes are drawn on top of it.
 **Background** gives the sprite a colour to start from, under its shapes; **×** makes it
 transparent again. It is the last argument of `Image.new(...)` in `refresh()`.
 
-Shapes that you make depend on the model in the code, such as a circle whose radius is
-`self.model.lives * 10`, show a 🔒: the designer shows them but leaves them to you.
+**A shape that follows the model.** Every number of a shape (a circle's centre x, centre y
+and radius; a rectangle's left, top, right and bottom) and the text of a Text can also be an
+expression. Type `=` and the expression, for example `= self.model.count * 5` for the
+radius: the circle grows with `count`. Start typing and the designer suggests what you can
+use (Ctrl+Space shows the list): the model's properties, the view's own members, the
+variables of `refresh()` and `int float str round abs min max len`. For a text,
+`= self.model.score` is written as `str(self.model.score)`. The code becomes:
+
+```python
+draw.circle((50, 50), self.model.count * 5, fill="red")
+```
+
+The view only reads the model (rule 2), so calling a method such as
+`self.model.reset()` is refused, and a property that does not exist is reported at once.
+On the canvas you can still drag what is a plain number: a circle with a computed radius
+moves, but its size follows the model. Shapes the designer does not understand (in a loop,
+for example) show a 🔒: change them in the code.
 
 ## 7. Events
 

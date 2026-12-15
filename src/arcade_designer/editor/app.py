@@ -470,12 +470,12 @@ class MainWindow(QMainWindow):
         if not self.run_edit(cw.add_primitive, placement.view_class, kind, **values):
             self.primitive_index = None
 
-    def move_primitive(self, placement: Placement | None, index: int, bounds: tuple) -> None:
-        """A shape dragged or resized on the canvas: write its new position into refresh()."""
+    def move_primitive(self, placement: Placement | None, index: int, values: dict) -> None:
+        """A shape dragged or resized on the canvas: write the numbers that changed into refresh()."""
         if placement is None or self.project is None:
             return
         self.primitive_index = index
-        if self.run_edit(cw.update_primitive, placement.view_class, index, bounds=tuple(bounds)) is None:
+        if self.run_edit(cw.set_slots, placement.view_class, index, dict(values)) is None:
             self._show_primitive_outlines()  # put the outline back where the code says it is
 
     def add_primitive_to_selection(self, kind: str) -> None:
