@@ -174,6 +174,12 @@ class PropertiesPanel(QScrollArea):
         self.show_nothing()
 
     def _page(self) -> QVBoxLayout:
+        # The old page may hold the field whose event (leaving it, pressing Enter) caused this
+        # rebuild: deleting it now would crash inside that event, so Qt deletes it afterwards.
+        old = self.takeWidget()
+        if old is not None:
+            old.hide()
+            old.deleteLater()
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)

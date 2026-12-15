@@ -17,7 +17,26 @@ MIN_SIZE = 4
 PRIMITIVE_MIME = "application/x-arcade-primitive"
 SHAPE_HANDLE = 8  # the handles of the selected shape, in item pixels
 SHAPE_GRID = 5  # shapes snap to 5 image pixels while snapping is on
+EDGE_REACH = 8  # screen pixels: this close to the parent's border, an edge lands exactly on it
 MIN_SHAPE = 20  # a shape is at least this big on the canvas (item pixels), so it can be clicked
+
+
+def snap_to_edges(start: float, size: float, limit: float, reach: float) -> float | None:
+    """A new start so that an edge lies on 0 or ``limit``, when one is within ``reach``; else None."""
+    if abs(start) <= reach:
+        return 0.0
+    if abs(start + size - limit) <= reach:
+        return limit - size
+    return None
+
+
+def snap_to_border(value: float, limit: float, reach: float) -> float | None:
+    """0 or ``limit`` when ``value`` is within ``reach`` of it; else None."""
+    if abs(value) <= reach:
+        return 0.0
+    if abs(value - limit) <= reach:
+        return float(limit)
+    return None
 
 
 class SpriteItem(QGraphicsObject):
@@ -112,6 +131,12 @@ class SpriteItem(QGraphicsObject):
         if self.pixmap.isNull() or self.pixmap.width() == 0 or self.pixmap.height() == 0:
             return 1.0, 1.0
         return self.item_width / self.pixmap.width(), self.item_height / self.pixmap.height()
+
+    def image_size(self) -> tuple[float, float]:
+        """The sprite's image in its own pixels: the border shapes snap to."""
+        if self.pixmap.isNull():
+            return self.item_width, self.item_height
+        return float(self.pixmap.width()), float(self.pixmap.height())
 
     def to_image(self, local: QPointF) -> tuple[float, float]:
         sx, sy = self.image_scale()
@@ -263,22 +288,38 @@ class SpriteItem(QGraphicsObject):
         x, y = self.to_image(local)
         original, values = drag["original"], dict(drag["original"])
         left, top, right, bottom = drag["bounds"]
+        width, height = self.image_size()
+        scale_x, scale_y = self.image_scale()
+        reach_x, reach_y = self.canvas.reach() / scale_x, self.canvas.reach() / scale_y  # in image pixels
         if drag["mode"] == "move":
             # Snap the first x and y value (a corner, the centre or where text starts), keep the size.
             first_x = next(n for n in ("left", "x1", "x") if n in original)
             first_y = next(n for n in ("top", "y1", "y") if n in original)
             dx = round((original[first_x] + x - drag["start"][0]) / grid) * grid - original[first_x]
             dy = round((original[first_y] + y - drag["start"][1]) / grid) * grid - original[first_y]
+            # Near the sprite's border an edge of the shape lands exactly on it, grid or not.
+            raw_dx, raw_dy = x - drag["start"][0], y - drag["start"][1]
+            edge_x = snap_to_edges(left + raw_dx, right - left, width, reach_x)
+            edge_y = snap_to_edges(top + raw_dy, bottom - top, height, reach_y)
+            dx = dx if edge_x is None else edge_x - left
+            dy = dy if edge_y is None else edge_y - top
             for name in original:
                 values[name] = original[name] + (dx if name in X_SLOTS else dy if name in Y_SLOTS else 0)
             box = (left + dx, top + dy, right + dx, bottom + dy)
         elif drag["mode"] == "radius":
             cx, cy = (left + right) / 2, (top + bottom) / 2
-            radius = max(1, round(max(abs(x - cx), abs(y - cy)) / grid) * grid)
+            raw = max(abs(x - cx), abs(y - cy))
+            radius = max(1, round(raw / grid) * grid)
+            # The circle touches a border of the sprite when it gets close to it.
+            touching = [d for d in (cx, width - cx, cy, height - cy) if d >= 1 and abs(raw - d) <= max(reach_x, reach_y)]
+            if touching:
+                radius = min(touching, key=lambda d: abs(raw - d))
             values["radius"] = radius
             box = (cx - radius, cy - radius, cx + radius, cy + radius)
         else:  # a corner or an end
-            x, y = round(x / grid) * grid, round(y / grid) * grid
+            edge_x, edge_y = snap_to_border(x, width, reach_x), snap_to_border(y, height, reach_y)
+            x = round(x / grid) * grid if edge_x is None else edge_x
+            y = round(y / grid) * grid if edge_y is None else edge_y
             kind = self.primitives[drag["index"]].kind
             names = {("line", "start"): ("x1", "y1"), ("line", "end"): ("x2", "y2")}.get(
                 (kind, drag["mode"]), ("left", "top") if drag["mode"] == "start" else ("right", "bottom"))
@@ -299,12 +340,18 @@ class SpriteItem(QGraphicsObject):
             self.canvas.primitive_edited.emit(self.placement, drag["index"], changed)
 
     def itemChange(self, change, value):
-        if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.canvas.snap > 1:
-            grid = self.canvas.snap
-            # Snap the sprite's centre, the value that ends up in the code.
-            cx = round((value.x() + self.item_width / 2) / grid) * grid
-            cy = round((value.y() + self.item_height / 2) / grid) * grid
-            return QPointF(cx - self.item_width / 2, cy - self.item_height / 2)
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
+            x, y = value.x(), value.y()
+            if self.canvas.snap > 1:
+                grid = self.canvas.snap
+                # Snap the sprite's centre, the value that ends up in the code.
+                x = round((value.x() + self.item_width / 2) / grid) * grid - self.item_width / 2
+                y = round((value.y() + self.item_height / 2) / grid) * grid - self.item_height / 2
+            # Near the window's border an edge lands exactly on it, grid or not.
+            reach = self.canvas.reach()
+            edge_x = snap_to_edges(value.x(), self.item_width, self.canvas.window_width, reach)
+            edge_y = snap_to_edges(value.y(), self.item_height, self.canvas.window_height, reach)
+            return QPointF(x if edge_x is None else edge_x, y if edge_y is None else edge_y)
         if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
             self.update()
         return super().itemChange(change, value)
@@ -331,6 +378,14 @@ class SpriteItem(QGraphicsObject):
         grid = max(self.canvas.snap, 1)
         width = max(MIN_SIZE, round(event.pos().x() / grid) * grid)
         height = max(MIN_SIZE, round(event.pos().y() / grid) * grid)
+        # Dragged onto the window's border: the sprite reaches exactly to it.
+        reach, left, top = self.canvas.reach(), self.pos().x(), self.pos().y()
+        right = snap_to_border(left + event.pos().x(), self.canvas.window_width, reach)
+        bottom = snap_to_border(top + event.pos().y(), self.canvas.window_height, reach)
+        if right is not None and right - left >= MIN_SIZE:
+            width = right - left
+        if bottom is not None and bottom - top >= MIN_SIZE:
+            height = bottom - top
         if self.placement is not None and self.placement.square:
             width = height = max(width, height)
         self.prepareGeometryChange()
@@ -486,6 +541,11 @@ class Canvas(QGraphicsView):
             self.scale(factor, factor)
         else:
             super().wheelEvent(event)
+
+    def reach(self) -> float:
+        """How close (in scene pixels) an edge must come to a border to snap to it: the same on screen at any zoom."""
+        scale = self.transform().m11() or 1.0
+        return EDGE_REACH / scale
 
     def zoom_to_fit(self) -> None:
         """Show the whole window and every sprite, also those outside the window."""

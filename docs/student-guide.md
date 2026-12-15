@@ -69,6 +69,9 @@ A folder that already has code is opened as it is.
 
 * **Move** a sprite by dragging it; **resize** it with the square in its bottom-right
   corner. The numbers in `game_view.py` change with it.
+* **Borders catch what you drag:** bring an edge close to the window's border (or a
+  shape's edge close to its sprite's border) and it lands exactly on it, also with
+  snapping off. Drag a corner onto the border's corner and it gets exactly that size.
 * Select a sprite to see its **position and size**, its **drawing** and its **model**.
 
 ## 5. Model properties and methods

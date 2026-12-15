@@ -10,7 +10,7 @@ shows it at any time).
 
 import re
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QCompleter, QLineEdit
 
@@ -59,6 +59,7 @@ class ExpressionField(QLineEdit):
     def __init__(self, slot: Slot, names: list[Name], parent=None):
         super().__init__(slot_text(slot), parent)
         self.slot = slot
+        self._committed = slot_text(slot).strip()
         self.setToolTip("A number, or = and an expression that reads the model, such as = self.model.count * 5."
                         if slot.name != "text" else
                         "The text, or = and an expression, such as = str(self.model.score).")
@@ -129,7 +130,12 @@ class ExpressionField(QLineEdit):
 
     def _finish(self) -> None:
         self.completer_.popup().hide()
+        if self.text().strip() == self._committed:
+            return  # Enter and then leaving the field: write it once
         value = slot_value(self.slot, self.text())
         if value is not None:
-            self.committed.emit(value)
+            self._committed = self.text().strip()
+            # After this event: writing the code rebuilds the panel this field is in.
+            QTimer.singleShot(0, lambda: self.committed.emit(value))
+
 

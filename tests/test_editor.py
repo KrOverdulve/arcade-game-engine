@@ -364,6 +364,7 @@ def test_shape_follows_the_model_with_autocomplete(qapp, tmp_path):
     assert radius.text() == "= self.model.count"
     radius.setText("= self.model.count * 5")
     radius.editingFinished.emit()
+    qapp.processEvents()  # the field writes the code just after its own event
     wait_for_preview(window)
     assert 'draw.circle((50, 50), self.model.count * 5, fill="red")' in (tmp_path / "counter_view.py").read_text()
 
@@ -378,6 +379,7 @@ def test_shape_follows_the_model_with_autocomplete(qapp, tmp_path):
     assert fields["radius"].text() == "= self.model.count * 5"
     fields["radius"].setText("= self.model.lives")
     fields["radius"].editingFinished.emit()
+    qapp.processEvents()
     assert messages and "Counter has no property lives" in messages[0]
     window.close()
 
@@ -406,3 +408,74 @@ def test_a_shape_of_size_zero_can_be_found(qapp, tmp_path):
     assert rect.width() >= 14 and rect.height() >= 14
     assert item.shape_at(rect.center()) == 0
     window.close()
+
+
+def _scene_drag(window, start, end):
+    """Drag with the mouse between two scene points (computed before the drag starts)."""
+    from PySide6.QtCore import QEvent, QPointF
+
+    view = window.canvas
+    points = [QPointF(view.mapFromScene(QPointF(start[0] + (end[0] - start[0]) * t / 4,
+                                                start[1] + (end[1] - start[1]) * t / 4))) for t in range(5)]
+    _mouse(window, QEvent.Type.MouseButtonPress, points[0])
+    for point in points[1:]:
+        _mouse(window, QEvent.Type.MouseMove, point)
+    _mouse(window, QEvent.Type.MouseButtonRelease, points[-1])
+
+
+def test_dragging_snaps_to_the_parent_border(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.resize(1000, 800)
+    window.show()
+    window.snap_action.setChecked(False)  # no grid: the border still catches the edges
+    window._toggle_snap(False)
+    window.run_edit(cw.add_game_object, "Ship", x=400, y=300, width=100, height=80)
+    window.run_edit(cw.add_primitive, "ShipView", "rectangle", (10, 20, 50, 60), fill="royalblue")
+    wait_for_preview(window)
+    [item] = sprite_items(window)
+    window.canvas.fitInView(item, Qt.AspectRatioMode.KeepAspectRatio)
+    _click(window, item, 30, 40)
+    [item] = sprite_items(window)
+    reach = window.canvas.reach() / item.image_scale()[0]  # in image pixels
+    assert 0.5 < reach < 5
+
+    # Moved until its left side is almost at the sprite's left border: it lands on it.
+    _drag(window, item, (30, 40), (30 - 10 + reach / 2, 40))
+    wait_for_preview(window)
+    assert 'draw.rectangle((0, 20, 40, 60), fill="royalblue")' in (tmp_path / "ship_view.py").read_text()
+
+    # Its corner dragged close to the sprite's corner: exactly the sprite's size.
+    [item] = sprite_items(window)
+    _drag(window, item, (40, 60), (100 - reach / 2, 80 - reach / 2))
+    wait_for_preview(window)
+    assert 'draw.rectangle((0, 20, 100, 80), fill="royalblue")' in (tmp_path / "ship_view.py").read_text()
+
+    # A sprite resized close to the window's border reaches exactly to it.
+    window.canvas.zoom_to_fit()
+    window.select(None)
+    [item] = sprite_items(window)
+    _scene_drag(window, (400, 300), (400, 300))  # select the sprite
+    [item] = sprite_items(window)
+    corner = item.mapToScene(item.item_width, item.item_height)
+    near = window.canvas.reach() / 2
+    _scene_drag(window, (corner.x() - 1, corner.y() - 1), (800 - near, corner.y() - 1))
+    wait_for_preview(window)
+    view = (tmp_path / "game_view.py").read_text()
+    assert "ShipView(self.model.ship, 450, 80)" in view  # 350 + 450 = 800, the window's width
+    window.close()
+
+
+def test_leaving_an_expression_field_does_not_crash(tmp_path):
+    """Leaving the field rebuilds the panel the field is in; Qt must not delete it mid-event."""
+    import subprocess
+    import sys
+
+    script = Path(__file__).parent / "scripts" / "leave_expression_field.py"
+    environment = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    result = subprocess.run([sys.executable, str(script), str(tmp_path)], capture_output=True, text=True,
+                            env=environment, timeout=60)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "survived; True" in result.stdout
