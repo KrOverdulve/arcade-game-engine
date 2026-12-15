@@ -59,11 +59,22 @@ def answer(monkeypatch, button):
 
 def test_new_folder_asks_and_generates_starter_code(qapp, tmp_path, monkeypatch):
     answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    for key, value in {"GIT_AUTHOR_NAME": "Student", "GIT_AUTHOR_EMAIL": "s@example.com",
+                       "GIT_COMMITTER_NAME": "Student", "GIT_COMMITTER_EMAIL": "s@example.com",
+                       "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig")}.items():
+        monkeypatch.setenv(key, value)
     window = MainWindow(tmp_path / "space_race")
     (tmp_path / "space_race").mkdir(exist_ok=True)
     assert window.open_folder(tmp_path / "space_race")
     assert (tmp_path / "space_race" / CONFIG_FILE).exists()
     assert window.project.window.title == '"Space Race"'
+    # A new game is a git repository with a first commit; .venv will never be committed.
+    from arcade_designer import gitrepo
+    game = tmp_path / "space_race"
+    assert gitrepo.is_repository(game) and not gitrepo.has_changes(game)
+    assert ".venv/" in (game / ".gitignore").read_text()
+    assert "Start of the game" in gitrepo.run(game, "log", "--oneline")
+    assert not window.git_init_action.isVisible() and not window.commit_action.isVisible()
     wait_for_preview(window)
     assert window.preview_error is None
     window.close()
@@ -523,4 +534,17 @@ def test_undo_redo_and_delete_a_shape(qapp, tmp_path):
     window.undo()
     assert not view.exists() and "Ship" not in (tmp_path / "game_model.py").read_text()
     assert not window.undo_action.isEnabled()
+    window.close()
+
+
+def test_start_using_git_in_an_existing_folder(qapp, tmp_path):
+    from arcade_designer import gitrepo
+
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.show()
+    assert window.git_init_action.isVisible()
+    window.start_git()
+    assert gitrepo.is_repository(tmp_path)
+    assert not window.git_init_action.isVisible() and window.commit_action.isVisible()
     window.close()

@@ -183,7 +183,9 @@ own undo for code you typed there.
 
 ### Git
 
-When your game's folder is a git repository, the toolbar shows:
+A new game starts as a git repository with a first commit ("Start of the game"). For a
+folder that is not a repository yet, click **Start using git**. Once it is one, the
+toolbar shows:
 
 * **Commit changes…** when something changed. It always commits *everything* in the folder
   (new, changed and deleted files) with the message you type. Your `.venv` and caches are

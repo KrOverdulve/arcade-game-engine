@@ -46,6 +46,7 @@ class PreviewRunner(QObject):
 
 class MainWindow(QMainWindow):
     auto_environment = True  # a new game gets its own .venv with arcade (tests switch this off)
+    auto_git = True  # a new game becomes a git repository with a first commit
 
     def __init__(self, folder: Path | None = None):
         super().__init__()
@@ -136,6 +137,8 @@ class MainWindow(QMainWindow):
         self.snap_action.setCheckable(True)
         self.snap_action.setChecked(True)
         toolbar.addSeparator()
+        self.git_init_action = self._action(toolbar, "Start using git", self.start_git, None)
+        self.git_init_action.setToolTip("Make the game's folder a git repository, so you can commit your work.")
         self.commit_action = self._action(toolbar, "Commit changes…", self.commit_changes, None)
         self.pull_action = self._action(toolbar, "Pull", self.pull, None)
         self.push_action = self._action(toolbar, "Push", self.push, None)
@@ -228,11 +231,31 @@ class MainWindow(QMainWindow):
             remote = repository and gitrepo.remote(folder) is not None
         except gitrepo.GitError:
             changes = remote = False
+        self.git_init_action.setVisible(folder is not None and gitrepo.available() and not repository)
         self.commit_action.setVisible(bool(changes))
         self.pull_action.setVisible(bool(remote))
         self.push_action.setVisible(bool(remote))
-        for action in (self.commit_action, self.pull_action, self.push_action):
+        for action in (self.git_init_action, self.commit_action, self.pull_action, self.push_action):
             action.setEnabled(not busy)
+
+    def start_git(self, first_commit: str | None = None) -> None:
+        """Make the folder a git repository; with a message, also commit what is there."""
+        if self.folder is None or gitrepo.is_repository(self.folder):
+            return
+        try:
+            gitrepo.init(self.folder)
+        except gitrepo.GitError as error:
+            self.show_message(f"Could not start using git.\n\n{error}")
+            return
+        self.output.appendPlainText(f"git: {self.folder.name} is now a git repository.")
+        if first_commit:
+            try:
+                gitrepo.commit_all(self.folder, first_commit)
+                self.output.appendPlainText(f"git: committed \"{first_commit}\".")
+            except gitrepo.GitError as error:  # e.g. git does not know the student's name yet
+                self.output.appendPlainText(f"git: could not commit yet.\n{error}")
+        self.statusBar().showMessage("The game's folder is now a git repository.", 4000)
+        self._show_git()
 
     def commit_changes(self) -> None:
         if self.folder is None:
@@ -352,6 +375,8 @@ class MainWindow(QMainWindow):
         self.watcher.addPath(str(folder))
         self._show_python()
         self.reload()
+        if new_game and self.auto_git and gitrepo.available():
+            self.start_git(first_commit="Start of the game")
         if new_game and self.auto_environment:
             self.create_environment()
         return True

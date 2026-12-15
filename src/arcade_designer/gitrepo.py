@@ -80,6 +80,12 @@ def ensure_ignored(folder: Path) -> bool:
     return True
 
 
+def init(folder: Path) -> None:
+    """Make the folder a git repository (branch main) that ignores the Python environment."""
+    run(folder, "init", "--quiet", "--initial-branch=main")
+    ensure_ignored(folder)
+
+
 def commit_all(folder: Path, message: str) -> None:
     """Commit every change in the folder: new, changed and deleted files."""
     if not message.strip():
