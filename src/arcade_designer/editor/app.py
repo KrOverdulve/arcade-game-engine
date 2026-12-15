@@ -21,7 +21,7 @@ from .. import codewriter as cw
 from .. import naming
 from ..analyzer import Placement, Project, analyze
 from ..preview import Preview, run_preview
-from ..scaffold import CONFIG_FILE, adopt_project, init_project, is_initialized, read_config
+from ..scaffold import CONFIG_FILE, adopt_project, init_project, is_initialized, project_python
 from .canvas import Canvas
 from .dialogs import BindingDialog, GameObjectDialog
 from .panels import (WINDOW, EventsPanel, HierarchyPanel, IssuesPanel, PropertiesPanel, ShapesPalette,
@@ -119,7 +119,6 @@ class MainWindow(QMainWindow):
         self.open_action = self._action(toolbar, "Open folder…", self.choose_folder, QKeySequence.StandardKey.Open)
         toolbar.addSeparator()
         self.add_action = self._action(toolbar, "Add game object…", self.add_game_object, "Ctrl+N")
-        self.bind_action = self._action(toolbar, "Bind event…", self.add_binding, "Ctrl+B")
         toolbar.addSeparator()
         self.run_action = self._action(toolbar, "▶ Run game", self.run_game, "Ctrl+R")
         self.stop_action = self._action(toolbar, "■ Stop", self.stop_game, None)
@@ -130,7 +129,8 @@ class MainWindow(QMainWindow):
         self.snap_action = self._action(toolbar, "Snap to 10 px", self._toggle_snap, None)
         self.snap_action.setCheckable(True)
         self.snap_action.setChecked(True)
-        self.statusBar()
+        self.python_label = QLabel()
+        self.statusBar().addPermanentWidget(self.python_label)
 
     def _dock(self, title: str, widget: QWidget, area) -> QDockWidget:
         dock = QDockWidget(title, self)
@@ -152,7 +152,7 @@ class MainWindow(QMainWindow):
     def _update_actions(self) -> None:
         has_project = self.project is not None
         running = self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning
-        for action in (self.add_action, self.bind_action, self.code_action, self.reload_action):
+        for action in (self.add_action, self.code_action, self.reload_action):
             action.setEnabled(has_project)
         self.run_action.setEnabled(has_project and not running and self.project.main_file is not None)
         self.stop_action.setEnabled(running)
@@ -196,18 +196,28 @@ class MainWindow(QMainWindow):
         if self.watcher.files():
             self.watcher.removePaths(self.watcher.files())
         self.watcher.addPath(str(folder))
+        self.python_label.setText(f"Python: {self.python_description()}")
+        self.python_label.setToolTip("Previews and Run game use this Python, the same one as PyCharm's project "
+                                     "(a venv or .venv in the game folder).")
         self.reload()
         return True
 
     @property
     def python(self) -> str | None:
-        """The interpreter for previews and runs: ``"python"`` in the config file, else the designer's own."""
+        """The interpreter for previews and runs: the one PyCharm uses (the folder's venv), else the designer's own."""
         if self.folder is None:
             return None
+        found = project_python(self.folder)
+        return str(found) if found else None
+
+    def python_description(self) -> str:
+        python = self.python
+        if python is None:
+            return f"the designer's own Python ({sys.executable}): the game folder has no venv"
         try:
-            return read_config(self.folder).get("python")
-        except (OSError, ValueError):
-            return None
+            return str(Path(python).relative_to(self.folder))
+        except ValueError:
+            return python
 
     # ================================================================== the loop
 
@@ -503,6 +513,7 @@ class MainWindow(QMainWindow):
             return
         self.output.clear()
         self.output_dock.raise_()
+        self.output.appendPlainText(f"Running {self.project.main_file.name} with {self.python_description()}\n")
         process = QProcess(self)
         process.setWorkingDirectory(str(self.folder))
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)

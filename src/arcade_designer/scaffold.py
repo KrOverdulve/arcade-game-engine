@@ -18,6 +18,31 @@ class ScaffoldError(Exception):
     pass
 
 
+VENV_FOLDERS = ("venv", ".venv")
+ARCADE_REQUIREMENT = "arcade==4.0.0.dev7"
+
+
+def project_python(folder: Path) -> Path | None:
+    """The Python of the game: ``"python"`` in the config file, else the folder's own venv.
+
+    PyCharm makes a virtual environment called venv or .venv in the project folder;
+    running the game with that Python means the designer and PyCharm always agree.
+    None means: no venv, use the designer's own Python.
+    """
+    folder = Path(folder)
+    try:
+        configured = read_config(folder).get("python")
+    except (OSError, ValueError):
+        configured = None
+    if configured:
+        return Path(configured)
+    for name in VENV_FOLDERS:
+        for candidate in (folder / name / "bin" / "python", folder / name / "Scripts" / "python.exe"):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 def is_initialized(folder: Path) -> bool:
     return (folder / CONFIG_FILE).is_file()
 

@@ -7,6 +7,7 @@ window opens.
 """
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .analyzer import Placement, Project
+from .scaffold import ARCADE_REQUIREMENT
 
 WORKER = Path(__file__).with_name("preview_worker.py")
 DEFAULT_TIMEOUT = 10.0
@@ -108,12 +110,14 @@ def run_preview(
     if not result_file.exists():
         return Preview(output=output, seconds=time.perf_counter() - started, error=PreviewError(
             "WorkerCrash", f"The preview process stopped with exit code {completed.returncode}.", None, None,
-            completed.stderr))
+            completed.stderr) if not _missing_arcade(completed.stderr) else _arcade_missing_error(python, completed.stderr))
 
     data = json.loads(result_file.read_text(encoding="utf-8"))
     preview = Preview(model_state=data["model"], seconds=data["seconds"], output=output)
     if data["error"]:
         preview.error = PreviewError(**data["error"])
+        if preview.error.type == "ModuleNotFoundError" and _missing_arcade(preview.error.message):
+            preview.error = _arcade_missing_error(python, preview.error.traceback)
     for item in data["sprites"]:
         preview.sprites.append(PreviewSprite(
             class_name=item["class"],
@@ -125,6 +129,17 @@ def run_preview(
         ))
     _link_placements(project, preview)
     return preview
+
+
+def _missing_arcade(text: str) -> bool:
+    return re.search(r"No module named '(arcade|PIL)'", text or "") is not None
+
+
+def _arcade_missing_error(python: str | None, traceback: str) -> PreviewError:
+    return PreviewError(
+        "ModuleNotFoundError",
+        f"The game's Python ({python or sys.executable}) does not have arcade installed. "
+        f"In PyCharm's Terminal, run: pip install {ARCADE_REQUIREMENT}", None, None, traceback)
 
 
 def _link_placements(project: Project, preview: Preview) -> None:

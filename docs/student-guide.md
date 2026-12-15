@@ -97,7 +97,7 @@ Shapes that you make depend on the model in the code, such as a circle whose rad
 
 ## 7. Events
 
-**Bind event** connects something the player does to a method of the model:
+**Bind event** (in the Events panel) connects something the player does to a method of the model:
 
 | When | Code |
 |------|------|
@@ -164,6 +164,9 @@ that worked. Double-click the issue to go to the line.
 * **"Building the model and view took longer than 10 seconds":** there is an endless loop
   in a constructor or in `refresh()`.
 * **Fonts:** use `"assets/DejaVuSans.ttf"`. `"arial.ttf"` does not exist on macOS.
-* **Another Python:** the designer previews and runs your game with the Python it was
-  installed in. To use another one, add `"python": "path/to/python"` to
+* **Which Python:** the designer previews and runs your game with the same Python as
+  PyCharm: the `venv` (or `.venv`) in your game folder. The status bar shows which one.
+  When that Python has no arcade, the Issues panel says so: run
+  `pip install arcade==4.0.0.dev7` in PyCharm's Terminal. Without a venv the designer uses
+  its own Python. To pick another one, add `"python": "path/to/python"` to
   `.arcade_designer.json`.

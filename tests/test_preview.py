@@ -68,3 +68,33 @@ def test_preview_stops_endless_loop(tmp_path):
     preview = run_preview(analyze(folder), tmp_path / "out", timeout=3)
 
     assert preview.error is not None and preview.error.type == "Timeout"
+
+
+def test_the_game_folder_venv_is_used(tmp_path):
+    from arcade_designer.scaffold import CONFIG_FILE, init_project, project_python
+
+    init_project(tmp_path)
+    assert project_python(tmp_path) is None  # no venv: the designer's own Python
+    python = tmp_path / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    assert project_python(tmp_path) == python
+    config = tmp_path / CONFIG_FILE
+    config.write_text(config.read_text().replace('"version"', '"python": "/opt/py/bin/python", "version"'))
+    assert str(project_python(tmp_path)) == "/opt/py/bin/python"  # the config file wins
+
+
+def test_a_venv_without_arcade_is_explained(tmp_path):
+    import subprocess
+    import sys
+
+    from arcade_designer.analyzer import analyze
+    from arcade_designer.scaffold import init_project, project_python
+
+    init_project(tmp_path)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
+    python = project_python(tmp_path)
+    assert python is not None and python.parent.parent == tmp_path / "venv"
+    preview = run_preview(analyze(tmp_path), python=str(python))
+    assert preview.error.type == "ModuleNotFoundError"
+    assert "pip install arcade==4.0.0.dev7" in preview.error.message
