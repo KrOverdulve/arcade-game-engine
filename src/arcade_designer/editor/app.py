@@ -15,13 +15,13 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QLabel, QMainWindow, QMessageBox,
-                               QPlainTextEdit, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
-from .. import codewriter as cw
+from .. import codewriter as cw, environment
 from .. import naming
 from ..analyzer import Placement, Project, analyze
 from ..preview import Preview, run_preview
-from ..scaffold import CONFIG_FILE, adopt_project, init_project, is_initialized, project_python
+from ..scaffold import ARCADE_REQUIREMENT, CONFIG_FILE, adopt_project, init_project, is_initialized, project_python
 from .canvas import Canvas
 from .dialogs import BindingDialog, GameObjectDialog
 from .panels import (WINDOW, EventsPanel, HierarchyPanel, IssuesPanel, PropertiesPanel, ShapesPalette,
@@ -44,6 +44,8 @@ class PreviewRunner(QObject):
 
 
 class MainWindow(QMainWindow):
+    auto_environment = True  # a new game gets its own .venv with arcade (tests switch this off)
+
     def __init__(self, folder: Path | None = None):
         super().__init__()
         self.folder: Path | None = None
@@ -131,6 +133,14 @@ class MainWindow(QMainWindow):
         self.snap_action.setChecked(True)
         self.python_label = QLabel()
         self.statusBar().addPermanentWidget(self.python_label)
+        self.venv_button = QPushButton(f"Create {environment.VENV} with arcade")
+        self.venv_button.setToolTip("Give the game its own Python environment in the game folder. "
+                                    "PyCharm and the designer then both use it.")
+        self.venv_button.clicked.connect(self.create_environment)
+        self.venv_button.hide()
+        self.statusBar().addPermanentWidget(self.venv_button)
+        self.env_process: QProcess | None = None
+        self._env_steps: list = []
 
     def _dock(self, title: str, widget: QWidget, area) -> QDockWidget:
         dock = QDockWidget(title, self)
@@ -170,6 +180,7 @@ class MainWindow(QMainWindow):
     def open_folder(self, folder: Path) -> bool:
         """Open a project folder, offering to generate the starter code the first time."""
         folder = Path(folder).resolve()
+        new_game = False
         if not is_initialized(folder):
             if any(folder.glob("*.py")):
                 answer = QMessageBox.question(
@@ -186,6 +197,7 @@ class MainWindow(QMainWindow):
                     return False
                 title = folder.name.replace("_", " ").replace("-", " ").strip().title() or "My Game"
                 init_project(folder, title=title)
+                new_game = True
 
         self.folder = folder
         self.last_good = None
@@ -196,17 +208,69 @@ class MainWindow(QMainWindow):
         if self.watcher.files():
             self.watcher.removePaths(self.watcher.files())
         self.watcher.addPath(str(folder))
-        self.python_label.setText(f"Python: {self.python_description()}")
+        self._show_python()
+        self.reload()
+        if new_game and self.auto_environment:
+            self.create_environment()
+        return True
+
+    # ================================================================== the game's Python
+
+    def _show_python(self) -> None:
+        busy = self.env_process is not None
+        self.python_label.setText("Python: setting up .venv…" if busy else f"Python: {self.python_description()}")
         self.python_label.setToolTip("Previews and Run game use this Python, the same one as PyCharm's project "
                                      "(a venv or .venv in the game folder).")
+        self.venv_button.setVisible(self.folder is not None and not busy and project_python(self.folder) is None)
+
+    def create_environment(self) -> None:
+        """Make .venv in the game folder and install arcade into it, in the background."""
+        if self.folder is None or self.env_process is not None or project_python(self.folder) is not None:
+            return
+        self._env_steps = environment.setup_steps(self.folder)
+        self.output.clear()
+        self.output_dock.raise_()
+        self.output.appendPlainText("Setting up the game's own Python, so PyCharm and the designer use the same one.\n")
+        self._next_env_step()
+
+    def _next_env_step(self) -> None:
+        what, program, arguments = self._env_steps.pop(0)
+        self.output.appendPlainText(f"▸ {what}…")
+        process = QProcess(self)
+        process.setWorkingDirectory(str(self.folder))
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(
+            lambda: self.output.appendPlainText(bytes(process.readAllStandardOutput()).decode(errors="replace").rstrip()))
+        process.finished.connect(self._env_step_finished)
+        process.errorOccurred.connect(lambda _error: self._env_step_finished(-1, None))
+        self.env_process = process
+        self._show_python()
+        process.start(program, arguments)
+
+    def _env_step_finished(self, code: int, _status) -> None:
+        if self.env_process is None:
+            return  # already handled (errorOccurred and finished can both arrive)
+        self.env_process = None
+        if code != 0:
+            self._env_steps = []
+            self.output.appendPlainText(
+                f"\nThat did not work (exit code {code}). Without the internet arcade cannot be installed: "
+                f"try again later with the button in the status bar, or in PyCharm's Terminal run\n"
+                f"    pip install {ARCADE_REQUIREMENT}")
+        elif self._env_steps:
+            self._next_env_step()
+            return
+        else:
+            self.output.appendPlainText(f"\nReady: the game runs with {environment.VENV}. "
+                                        "Open in PyCharm uses the same Python.")
+        self._show_python()
         self.reload()
-        return True
 
     @property
     def python(self) -> str | None:
         """The interpreter for previews and runs: the one PyCharm uses (the folder's venv), else the designer's own."""
-        if self.folder is None:
-            return None
+        if self.folder is None or self.env_process is not None:
+            return None  # no venv yet, or one that arcade is still being installed into
         found = project_python(self.folder)
         return str(found) if found else None
 
@@ -545,6 +609,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.stop_game()
+        if self.env_process is not None:
+            self.env_process.kill()
+            self.env_process.waitForFinished(2000)
         shutil.rmtree(self._temp, ignore_errors=True)
         super().closeEvent(event)
 

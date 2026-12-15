@@ -38,6 +38,12 @@ may generate the starter code. Say yes and you get:
 | `game_view.py` | `GameView` | the main view: draws all sprites |
 | `game_controller.py` | `GameController` | the window: reacts to keys and the mouse; run this file |
 | `assets/` | | pictures and the font `DejaVuSans.ttf` |
+| `.venv/` | | the game's own Python, with arcade installed |
+
+The designer makes `.venv` and installs arcade into it in the background (it needs the
+internet; see **Game output**). When you open the folder in PyCharm, PyCharm uses that
+same `.venv`, so the game runs the same in both. A folder without one gets a
+**Create .venv with arcade** button in the status bar.
 
 The designer only asks this once per folder (it remembers it in `.arcade_designer.json`).
 A folder that already has code is opened as it is.

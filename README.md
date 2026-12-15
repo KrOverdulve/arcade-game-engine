@@ -32,7 +32,9 @@ Drag game objects on the canvas, drag shapes (rectangle, ellipse, circle, line, 
 and then move and resize those shapes inside the selected sprite,
 choose pictures, edit model properties and bind keys, mouse events and `on_update` in the panels: every change is written into the code at once. Edit the code in
 PyCharm at the same time: the designer reloads when a `.py` file changes. Sprites whose
-position is computed in code are shown with a lock and cannot be dragged. Previews and runs
+position is computed in code are shown with a lock and cannot be dragged. A new game gets
+its own `.venv` with arcade (installed in the background), which PyCharm picks up as the
+project interpreter. Previews and runs
 use the game folder's `venv`/`.venv` (the PyCharm project's interpreter) when there is one,
 else the designer's own Python; `"python": "/path/to/python"` in `.arcade_designer.json`
 overrides both.

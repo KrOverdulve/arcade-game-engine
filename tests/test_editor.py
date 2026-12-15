@@ -46,6 +46,7 @@ def track_shown(monkeypatch):
 
     monkeypatch.setattr(MainWindow, "_preview_finished", finished)
     monkeypatch.setattr(MainWindow, "_shown", -1, raising=False)
+    monkeypatch.setattr(MainWindow, "auto_environment", False)
 
 
 def sprite_items(window: MainWindow) -> list[SpriteItem]:
