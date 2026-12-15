@@ -12,6 +12,8 @@ from pathlib import Path
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 
+from ..processes import NO_WINDOW
+
 
 # ---------------------------------------------------------------- colours
 
@@ -162,6 +164,6 @@ def open_in_editor(project: Path, path: Path | None = None, line: int | None = N
     """
     command = find_pycharm()
     if command:
-        subprocess.Popen([*command, *pycharm_arguments(project, path, line)])
+        subprocess.Popen([*command, *pycharm_arguments(project, path, line)], **NO_WINDOW)
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path or project)))

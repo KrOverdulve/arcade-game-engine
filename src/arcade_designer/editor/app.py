@@ -45,6 +45,19 @@ class PreviewRunner(QObject):
         threading.Thread(target=work, daemon=True).start()
 
 
+class GitChecker(QObject):
+    """Asks git what the toolbar should show, in a background thread: on Windows starting
+    git takes long enough to make the window stutter."""
+
+    finished = Signal(int, object)  # generation, (repository, changes, remote)
+
+    def start(self, generation: int, folder: Path | None) -> None:
+        def work() -> None:
+            self.finished.emit(generation, gitrepo.state(folder))
+
+        threading.Thread(target=work, daemon=True).start()
+
+
 class MainWindow(QMainWindow):
     auto_environment = True  # a new game gets its own .venv with arcade (tests switch this off)
     auto_git = True  # a new game becomes a git repository with a first commit
@@ -147,7 +160,14 @@ class MainWindow(QMainWindow):
         self.commit_action.setToolTip("Save all your changes in git, with a message that says what you changed.")
         self.pull_action.setToolTip("Get the commits from the remote repository (for example GitHub).")
         self.push_action.setToolTip("Send your commits to the remote repository (for example GitHub).")
+        for action in (self.git_init_action, self.commit_action, self.pull_action, self.push_action):
+            action.setVisible(False)  # until git has said which ones fit
         self.git_process: QProcess | None = None
+        self.git_checker = GitChecker()
+        self.git_checker.finished.connect(self._git_checked)
+        self._git_generation = 0
+        self._git_checking = False
+        self._git_again = False
         self.git_timer = QTimer(self)
         self.git_timer.setInterval(3000)
         self.git_timer.timeout.connect(self._show_git)
@@ -224,19 +244,33 @@ class MainWindow(QMainWindow):
 
     # ================================================================== git
 
-    def _show_git(self) -> None:
-        folder = self.folder
-        repository = folder is not None and gitrepo.is_repository(folder)
+    def _show_git(self, background: bool = True) -> None:
+        """Show the git buttons that fit. In the background for the regular checks; at once after a git action."""
+        self._git_generation += 1
+        if not background:
+            self._show_git_state(gitrepo.state(self.folder))
+            return
+        if self._git_checking:
+            self._git_again = True  # one check at a time; check once more when this one is done
+            return
+        self._git_checking = True
+        self.git_checker.start(self._git_generation, self.folder)
+
+    def _git_checked(self, generation: int, state) -> None:
+        self._git_checking = False
+        if generation == self._git_generation:  # else the code or the repository changed since
+            self._show_git_state(state)
+        if self._git_again:
+            self._git_again = False
+            self._show_git()
+
+    def _show_git_state(self, state) -> None:
+        repository, changes, remote = state
         busy = self.git_process is not None
-        try:
-            changes = repository and gitrepo.has_changes(folder)
-            remote = repository and gitrepo.remote(folder) is not None
-        except gitrepo.GitError:
-            changes = remote = False
-        self.git_init_action.setVisible(folder is not None and gitrepo.available() and not repository)
-        self.commit_action.setVisible(bool(changes))
-        self.pull_action.setVisible(bool(remote))
-        self.push_action.setVisible(bool(remote))
+        self.git_init_action.setVisible(self.folder is not None and gitrepo.available() and not repository)
+        self.commit_action.setVisible(changes)
+        self.pull_action.setVisible(remote)
+        self.push_action.setVisible(remote)
         for action in (self.git_init_action, self.commit_action, self.pull_action, self.push_action):
             action.setEnabled(not busy)
 
@@ -257,7 +291,7 @@ class MainWindow(QMainWindow):
             except gitrepo.GitError as error:  # e.g. git does not know the student's name yet
                 self.output.appendPlainText(f"git: could not commit yet.\n{error}")
         self.statusBar().showMessage("The game's folder is now a git repository.", 4000)
-        self._show_git()
+        self._show_git(background=False)
 
     def commit_changes(self) -> None:
         if self.folder is None:
@@ -272,7 +306,7 @@ class MainWindow(QMainWindow):
             self.show_message(f"Could not commit.\n\n{error}")
         else:
             self.statusBar().showMessage("Committed all changes.", 4000)
-        self._show_git()
+        self._show_git(background=False)
 
     def pull(self) -> None:
         if self.folder is None:
@@ -315,7 +349,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{verb}ing…")
         process.finished.connect(lambda code, _status: self._git_finished(verb, code))
         process.start("git", arguments)
-        self._show_git()
+        self._show_git(background=False)
 
     def _git_finished(self, verb: str, code: int) -> None:
         process, self.git_process = self.git_process, None
@@ -331,7 +365,7 @@ class MainWindow(QMainWindow):
         if verb == "Pull":
             self.history.clear()  # the code now comes from elsewhere: the designer's steps no longer fit
             self.reload()
-        self._show_git()
+        self._show_git(background=False)
 
     def _toggle_snap(self, on: bool) -> None:
         self.canvas.snap = 10 if on else 1

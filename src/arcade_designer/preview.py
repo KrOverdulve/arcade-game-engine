@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .analyzer import Placement, Project
+from .processes import NO_WINDOW
 from .scaffold import ARCADE_REQUIREMENT
 
 WORKER = Path(__file__).with_name("preview_worker.py")
@@ -113,7 +114,7 @@ def run_preview(
     ]
     started = time.perf_counter()
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout, **NO_WINDOW)
     except subprocess.TimeoutExpired:
         return Preview(output=output, seconds=timeout, error=PreviewError(
             "Timeout", f"Building the model and view took longer than {timeout:g} seconds. Is there an endless loop?",

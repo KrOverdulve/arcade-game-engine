@@ -49,6 +49,15 @@ def track_shown(monkeypatch):
     monkeypatch.setattr(MainWindow, "auto_environment", False)
 
 
+def wait_until(condition, timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise TimeoutError("the condition did not come true")
+        QApplication.processEvents()
+        time.sleep(0.02)
+
+
 def sprite_items(window: MainWindow) -> list[SpriteItem]:
     return sorted((i for i in window.canvas.scene().items() if isinstance(i, SpriteItem)), key=lambda i: i.zValue())
 
@@ -543,8 +552,22 @@ def test_start_using_git_in_an_existing_folder(qapp, tmp_path):
     init_project(tmp_path)
     window = MainWindow(tmp_path)
     window.show()
-    assert window.git_init_action.isVisible()
+    wait_until(lambda: window.git_init_action.isVisible())  # git is asked in the background
     window.start_git()
     assert gitrepo.is_repository(tmp_path)
     assert not window.git_init_action.isVisible() and window.commit_action.isVisible()
+    window.close()
+
+
+def test_git_buttons_are_checked_in_the_background(qapp, tmp_path):
+    import subprocess
+
+    init_project(tmp_path)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    window = MainWindow(tmp_path)
+    window.show()
+    assert not window.commit_action.isVisible()  # nothing shown before git has answered
+    window._show_git()  # returns at once; the answer comes from a thread
+    wait_until(lambda: window.commit_action.isVisible())
+    assert not window.git_init_action.isVisible()
     window.close()

@@ -13,6 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .processes import NO_WINDOW
 from .scaffold import ARCADE_REQUIREMENT
 
 VENV = ".venv"
@@ -83,7 +84,7 @@ def _check(command: list[str]) -> str | None:
         return None
     try:
         result = subprocess.run([*command, "-c", "import sys; print(sys.version_info >= %r); print(sys.executable)"
-                                 % (MIN_VERSION,)], capture_output=True, text=True, timeout=15)
+                                 % (MIN_VERSION,)], capture_output=True, text=True, timeout=15, **NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
         return None
     lines = result.stdout.split("\n")

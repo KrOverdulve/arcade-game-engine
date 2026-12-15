@@ -11,6 +11,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .processes import NO_WINDOW
+
 IGNORED = (".venv/", "venv/", "__pycache__/", ".idea/", ".DS_Store")
 IGNORE_FILE = ".gitignore"
 
@@ -32,7 +34,7 @@ def environment() -> dict[str, str]:
 def run(folder: Path, *arguments: str) -> str:
     try:
         result = subprocess.run(["git", *arguments], cwd=folder, capture_output=True, text=True,
-                                env=environment(), timeout=30)
+                                env=environment(), timeout=30, **NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise GitError(str(error)) from None
     if result.returncode != 0:
@@ -48,6 +50,16 @@ def is_repository(folder: Path) -> bool:
         return run(folder, "rev-parse", "--is-inside-work-tree").strip() == "true"
     except GitError:
         return False
+
+
+def state(folder: Path | None) -> tuple[bool, bool, bool]:
+    """(is a repository, has changes to commit, has a remote): what the toolbar shows."""
+    if folder is None or not is_repository(folder):
+        return False, False, False
+    try:
+        return True, has_changes(folder), remote(folder) is not None
+    except GitError:
+        return True, False, False
 
 
 def has_changes(folder: Path) -> bool:
