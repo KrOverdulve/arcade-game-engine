@@ -61,7 +61,7 @@ def test_new_folder_asks_and_generates_starter_code(qapp, tmp_path, monkeypatch)
     answer(monkeypatch, QMessageBox.StandardButton.Yes)
     for key, value in {"GIT_AUTHOR_NAME": "Student", "GIT_AUTHOR_EMAIL": "s@example.com",
                        "GIT_COMMITTER_NAME": "Student", "GIT_COMMITTER_EMAIL": "s@example.com",
-                       "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig")}.items():
+                       "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}.items():
         monkeypatch.setenv(key, value)
     window = MainWindow(tmp_path / "space_race")
     (tmp_path / "space_race").mkdir(exist_ok=True)

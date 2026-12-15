@@ -37,14 +37,16 @@ def test_undo_refuses_to_throw_away_changes_made_elsewhere(tmp_path):
 
 
 def git(folder, *arguments):
-    subprocess.run(["git", *arguments], cwd=folder, check=True, capture_output=True)
+    result = subprocess.run(["git", *arguments], cwd=folder, capture_output=True, text=True)
+    assert result.returncode == 0, f"git {' '.join(arguments)}: {result.stderr or result.stdout}"
 
 
 @pytest.fixture
 def repository(tmp_path, monkeypatch):
     for key, value in {"GIT_AUTHOR_NAME": "Student", "GIT_AUTHOR_EMAIL": "s@example.com",
                        "GIT_COMMITTER_NAME": "Student", "GIT_COMMITTER_EMAIL": "s@example.com",
-                       "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig")}.items():
+                       "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+                       "GIT_CONFIG_NOSYSTEM": "1"}.items():  # like a fresh computer (or CI): no settings
         monkeypatch.setenv(key, value)
     folder = tmp_path / "game"
     folder.mkdir()
@@ -69,7 +71,7 @@ def test_commit_everything_but_the_environment(repository):
 
 def test_push_and_pull_with_a_remote(repository, tmp_path):
     remote = tmp_path / "remote.git"
-    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(tmp_path, "init", "-q", "--bare", "--initial-branch=main", str(remote))  # like GitHub: main
     git(repository, "remote", "add", "origin", str(remote))
     (repository / "game.py").write_text("v1\n")
     gitrepo.commit_all(repository, "v1")
