@@ -176,6 +176,17 @@ BUTTON_EVENTS = ("on_mouse_press", "on_mouse_release", "on_mouse_drag")
 POSITION_EVENTS = ("on_mouse_press", "on_mouse_release", "on_mouse_motion", "on_mouse_drag")
 
 
+DEFAULT_TRANSLATION = "model_position"
+
+
+def translation_methods(project: Project) -> list[str]:
+    """Methods of the main view that can translate a mouse position: ``name(self, x, y)``."""
+    view = project.classes.get(project.main_view) if project.main_view else None
+    if view is None:
+        return []
+    return [m.name for m in view.methods.values() if len(m.param_names) == 2 and not m.name.startswith("_")]
+
+
 def model_call_paths(project: Project, depth: int = 2) -> list[str]:
     """Methods the controller can call: ``reset``, ``player.move_left``, ..."""
     paths: list[str] = []
@@ -216,8 +227,19 @@ class BindingDialog(_Dialog):
         row.addWidget(self.capture)
         self.button = QComboBox()
         self.button.addItems(MOUSE_BUTTONS)
-        self.position = QCheckBox("Pass the mouse position (x, y) to the method")
-        self.position.setToolTip("x and y are pixels. Rule 3: converting pixels to model units belongs in the view.")
+        self.position = QCheckBox("Pass the mouse position, translated by the view")
+        self.position.setToolTip("x and y are pixels, which the model never sees (rule 3). "
+                                 "A method of the main view turns them into the model's units first.")
+        self.translate = QComboBox()
+        self.translate.setEditable(True)
+        self.translate.addItems(translation_methods(project) or [DEFAULT_TRANSLATION])
+        self.translate.setEnabled(False)
+        position_row = QWidget()
+        row = QHBoxLayout(position_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.position)
+        row.addWidget(QLabel(f"with {project.main_view or 'the main view'}."))
+        row.addWidget(self.translate, 1)
         self.method = QComboBox()
         self.method.setEditable(True)
         self.method.addItems(model_call_paths(project))
@@ -229,13 +251,15 @@ class BindingDialog(_Dialog):
         self.form.addRow("When", self.event)
         self.form.addRow("Key", key_row)
         self.form.addRow("Mouse button", self.button)
-        self.form.addRow("", self.position)
+        self.form.addRow("", position_row)
         self.form.addRow("Call on the model", self.method)
         self.form.addRow(self.hint)
         self.event.currentTextChanged.connect(self._event_changed)
         self.key.currentTextChanged.connect(self.validate)
         self.method.currentTextChanged.connect(self.validate)
+        self.position.toggled.connect(self.translate.setEnabled)
         self.position.toggled.connect(self.validate)
+        self.translate.currentTextChanged.connect(self.validate)
         self.finish_layout()
         self._event_changed()
 
@@ -281,26 +305,40 @@ class BindingDialog(_Dialog):
         parts = path.split(".")
         if not all(p.isidentifier() and not keyword.iskeyword(p) for p in parts):
             return f"{path!r} is not a valid method name."
+        translate = self._translate()
+        if translate is not None and (not translate.isidentifier() or keyword.iskeyword(translate)):
+            return f"{translate!r} is not a valid method name."
         if path in model_call_paths(self.project):
-            self.hint.setText(f"Calls the existing method {path}().")
+            hint = f"Calls the existing method {path}()."
         elif handler == "on_update":
-            self.hint.setText(f"Creates {parts[-1]}(self, delta_time: float) -> bool in the model: "
-                              "return True when something changed, so the view refreshes.")
-        elif handler in POSITION_EVENTS and self.position.isChecked():
-            self.hint.setText(f"Creates a new method {parts[-1]}(x, y) in the model for you to fill in.")
+            hint = (f"Creates {parts[-1]}(self, delta_time: float) -> bool in the model: "
+                    "return True when something changed, so the view refreshes.")
+        elif translate:
+            hint = f"Creates a new method {parts[-1]}(x, y) in the model for you to fill in."
         else:
-            self.hint.setText(f"Creates a new method {parts[-1]}() in the model for you to fill in.")
+            hint = f"Creates a new method {parts[-1]}() in the model for you to fill in."
+        if translate:
+            view = self.project.main_view or "the main view"
+            where = ("its existing" if translate in translation_methods(self.project)
+                     else "a new")
+            hint += (f" The controller first asks {view} to translate the pixels with {where} method "
+                     f"{translate}(x, y), and passes the result in the model's units.")
+        self.hint.setText(hint)
         return None
 
-    def values(self) -> tuple[str, str | None, str, bool]:
+    def _translate(self) -> str | None:
+        if self.handler in POSITION_EVENTS and self.position.isChecked():
+            return self.translate.currentText().strip() or DEFAULT_TRANSLATION
+        return None
+
+    def values(self) -> tuple[str, str | None, str, str | None]:
         handler = self.handler
         trigger = None
         if handler in KEY_EVENTS:
             trigger = self.key.currentText()
         elif handler in BUTTON_EVENTS and self.button.currentText() != ANY_BUTTON:
             trigger = self.button.currentText()
-        pass_position = handler in POSITION_EVENTS and self.position.isChecked()
-        return handler, trigger, self.method.currentText().strip(), pass_position
+        return handler, trigger, self.method.currentText().strip(), self._translate()
 
 
 def _spin(value: int) -> QSpinBox:

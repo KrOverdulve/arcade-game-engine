@@ -494,13 +494,19 @@ def add_method(
     body: str = "pass",
 ) -> None:
     """Add a method stub at the end of a model class."""
-    info = _class(project, class_name, Role.MODEL)
+    _add_method(changes, _class(project, class_name, Role.MODEL), name, params, returns, body)
+
+
+def _add_method(changes: ChangeSet, info: ClassInfo, name: str, params: str, returns: str | None,
+                body: str) -> None:
+    class_name = info.name
     _check_identifier(name, "method")
     if name in info.methods:
         raise EditError(f"{class_name} already has a method {name}.")
     signature = f"self, {params}" if params else "self"
     arrow = f" -> {returns}" if returns else ""
-    method = cst.parse_statement(f"def {name}({signature}){arrow}:\n    {body}\n")
+    body = "\n".join("    " + line for line in body.splitlines())
+    method = cst.parse_statement(f"def {name}({signature}){arrow}:\n{body}\n")
 
     def edit(module: cst.Module, cls: cst.ClassDef) -> cst.Module:
         statements = [] if _is_pass_only(cls.body) else list(cls.body.body)
@@ -657,6 +663,13 @@ HANDLER_PARAMS = {
 }
 MOUSE_HANDLERS = ("on_mouse_press", "on_mouse_release", "on_mouse_motion", "on_mouse_drag")
 REFRESH = "self.my_view.refresh()"
+# The mouse position in the model's units, as the main view translates it (rule 3: no pixels in the model).
+TRANSLATED = ("model_x", "model_y")
+TRANSLATE_STUB = (
+    "# x and y are pixels in the window: return that place in the model's units,\n"
+    "# for example a column and a row. The model never sees pixels (rule 3).\n"
+    "return x, y"
+)
 
 
 def _condition(handler: str, trigger: str | None) -> str | None:
@@ -681,14 +694,45 @@ def _condition(handler: str, trigger: str | None) -> str | None:
     raise EditError(f"The designer cannot bind events to {handler}.")
 
 
-def _call_arguments(handler: str, pass_position: bool) -> str:
+def _call_arguments(handler: str, translate: str | None) -> str:
     if handler == "on_update":
         return "delta_time"
-    if pass_position:
+    if translate:
         if handler not in MOUSE_HANDLERS:
             raise EditError("Only mouse events have a position to pass on.")
-        return "x, y"
+        _check_identifier(translate, "method")
+        return ", ".join(TRANSLATED)
     return ""
+
+
+def _translation(translate: str) -> str:
+    return f"{', '.join(TRANSLATED)} = self.my_view.{translate}(x, y)"
+
+
+def _is_translation(module: cst.Module, statement: cst.CSTNode) -> bool:
+    found = _assign_target(module, statement)
+    return found is not None and _normalise(found[0]) == _normalise(", ".join(TRANSLATED))
+
+
+def _insert_call(module: cst.Module, statements: list, at: int, call: str, translate: str | None) -> list:
+    """Put ``call`` at ``at``, preceded by the view's translation of the mouse position when it needs one."""
+    statements = list(statements)
+    new = [_statement(call)]
+    if translate and not any(_code(module, s) == _translation(translate) for s in statements[:at]):
+        new.insert(0, _statement(_translation(translate)))
+    statements[at:at] = new
+    return statements
+
+
+def _drop_unused_translations(module: cst.Module, statements: list) -> list:
+    """Remove ``model_x, model_y = self.my_view...`` once no statement after it uses the values."""
+    kept = list(statements)
+    for index in range(len(kept) - 1, -1, -1):
+        if _is_translation(module, kept[index]):
+            later = " ".join(_code(module, s) for s in kept[index + 1:])
+            if not any(re.search(rf"\b{name}\b", later) for name in TRANSLATED):
+                del kept[index]
+    return kept
 
 
 def _calls_model(module: cst.Module, statement: cst.CSTNode, model_call: str) -> bool:
@@ -704,26 +748,40 @@ def add_binding(
     handler: str,
     trigger: str | None,
     model_call: str,
-    pass_position: bool = False,
+    translate: str | None = None,
 ) -> None:
     """Bind an event to a model method, creating the method stub when it does not exist yet.
 
     ``handler`` is e.g. ``on_key_press``; ``trigger`` a key (``ESCAPE``), a mouse
     button (``MOUSE_BUTTON_LEFT``) or None for events without one (``on_update``,
     ``on_mouse_motion``); ``model_call`` a method of the main model (``reset``) or
-    of one of its objects (``player.move_left``). With ``pass_position`` a mouse
-    event passes ``x, y`` to the model method.
+    of one of its objects (``player.move_left``).
+
+    With ``translate`` a mouse event passes its position on, but never in pixels
+    (rule 3): the main view's method ``translate(x, y)`` turns the pixels into the
+    model's units first, and the controller passes those to the model::
+
+        model_x, model_y = self.my_view.model_position(x, y)
+        self.my_model.player.move_to(model_x, model_y)
+
+    Missing methods, in the model and in the main view, are created as stubs.
     """
     condition = _condition(handler, trigger)
-    arguments = _call_arguments(handler, pass_position)
+    arguments = _call_arguments(handler, translate)
     if project.controller is None:
         raise EditError("No controller found.")
     target, method = resolve_model_call(project, model_call)
+    if translate:
+        main_view = _main_view(project)
+        if translate not in main_view.methods:
+            _add_method(changes, main_view, translate, "x: int, y: int", "tuple[float, float]", TRANSLATE_STUB)
+        elif len(main_view.methods[translate].param_names) != 2:
+            raise EditError(f"{main_view.name}.{translate} must take the mouse position: (self, x, y).")
     if method not in target.methods:
         if handler == "on_update":
             add_method(changes, project, target.name, method, "delta_time: float", "bool", "return False")
         elif arguments:
-            add_method(changes, project, target.name, method, "x: int, y: int")
+            add_method(changes, project, target.name, method, "x: float, y: float")
         else:
             add_method(changes, project, target.name, method)
 
@@ -751,14 +809,15 @@ def add_binding(
             refresh_at = next((i for i in range(len(statements) - 1, -1, -1)
                                if _code(module, statements[i]) == REFRESH), None)
             if refresh_at is None:
-                statements += [_statement(call), _statement(REFRESH)]
+                statements = _insert_call(module, statements, len(statements), call, translate)
+                statements.append(_statement(REFRESH))
             else:
-                statements.insert(refresh_at, _statement(call))
+                statements = _insert_call(module, statements, refresh_at, call, translate)
             return module.deep_replace(function, _set_body(function, statements))
 
         chain = next((s for s in statements if isinstance(s, cst.If) and _is_trigger_chain(module, s)), None)
         if chain is None:
-            statements.insert(0, _statement(f"if {condition}:\n    {call}\n    {REFRESH}"))
+            statements.insert(0, _statement(_if_block(condition, call, translate)))
             return module.deep_replace(function, _set_body(function, statements))
 
         node: cst.If = chain
@@ -768,15 +827,20 @@ def add_binding(
                 if any(_calls_model(module, s, model_call) for s in branch):
                     return module
                 refresh_at = next((i for i, s in enumerate(branch) if _code(module, s) == REFRESH), len(branch))
-                branch.insert(refresh_at, _statement(call))
+                branch = _insert_call(module, branch, refresh_at, call, translate)
                 return module.deep_replace(node, _set_body(node, branch))
             if not isinstance(node.orelse, cst.If):
                 break
             node = node.orelse
-        new_branch = cst.parse_statement(f"if {condition}:\n    {call}\n    {REFRESH}\n")
+        new_branch = cst.parse_statement(_if_block(condition, call, translate))
         return module.deep_replace(node, node.with_changes(orelse=new_branch.with_changes(orelse=node.orelse)))
 
     _edit_class(changes, _class(project, project.controller), edit)
+
+
+def _if_block(condition: str, call: str, translate: str | None) -> str:
+    lines = ([_translation(translate)] if translate else []) + [call, REFRESH]
+    return f"if {condition}:\n" + "".join(f"    {line}\n" for line in lines)
 
 
 def _normalise(code: str) -> str:
@@ -811,6 +875,7 @@ def remove_binding(changes: ChangeSet, project: Project, handler: str, trigger: 
             kept = [s for s in statements if not _calls_model(module, s, model_call)]
             if len(kept) == len(statements):
                 raise EditError(f"{handler} does not call {model_call}.")
+            kept = _drop_unused_translations(module, kept)
             if all(_code(module, s) == REFRESH for s in kept):
                 kept = []
             return _replace_or_drop(module, cls, function, kept)
@@ -825,6 +890,7 @@ def remove_binding(changes: ChangeSet, project: Project, handler: str, trigger: 
                 kept = [s for s in body.body if not _calls_model(module, s, model_call)]
                 if len(kept) == len(body.body):
                     raise EditError(f"{trigger} does not call {model_call}.")
+                kept = _drop_unused_translations(module, kept)
                 if all(_code(module, s) == REFRESH for s in kept):
                     del branches[position]
                 else:

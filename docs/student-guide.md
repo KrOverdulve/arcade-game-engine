@@ -100,7 +100,7 @@ Shapes that you make depend on the model in the code, such as a circle whose rad
 |------|------|
 | Key pressed / released | `if symbol == arcade.key.LEFT:` in `on_key_press` / `on_key_release` |
 | Mouse button pressed / released | `if button == arcade.MOUSE_BUTTON_LEFT:` |
-| Mouse moved / dragged | `on_mouse_motion` / `on_mouse_drag`, optionally passing `x, y` |
+| Mouse moved / dragged | `on_mouse_motion` / `on_mouse_drag` |
 | Every frame | `if self.my_model.tick(delta_time):` in `on_update` (course 7.7) |
 
 Choose an existing method, or type a new name: the designer then creates an empty method
@@ -109,6 +109,19 @@ and then refreshes the view (rules 6 and 7); the real work goes in the model met
 
 `tick(self, delta_time: float) -> bool` must return `True` when something changed, so the
 view is refreshed.
+
+**The mouse position.** Mouse events know where the mouse is, in pixels. The model never
+works with pixels (rule 3): tick **Pass the mouse position, translated by the view** and
+the controller first asks the main view to translate:
+
+```python
+model_x, model_y = self.my_view.model_position(x, y)
+self.my_model.walker.follow(model_x, model_y)
+```
+
+The designer writes `model_position` in your main view, but you decide what it returns:
+for example the column and row under the mouse in a game on a grid. Until you change it,
+the Issues panel reminds you that it still returns the pixels.
 
 ## 8. Run your game
 

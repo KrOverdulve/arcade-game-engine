@@ -160,27 +160,29 @@ def test_binding_dialog(qapp, tmp_path):
     dialog.key.setCurrentText("SPACE")
     dialog.method.setCurrentText("player.jump")
     assert dialog.problem() is None and "existing" in dialog.hint.text()
-    assert dialog.values() == ("on_key_press", "SPACE", "player.jump", False)
+    assert dialog.values() == ("on_key_press", "SPACE", "player.jump", None)
     dialog.key.setCurrentText("NOPE")
     assert "not an arcade key" in dialog.problem()
 
     dialog.event.setCurrentText("Every frame (on_update)")
     dialog.method.setCurrentText("tick")
     assert dialog.problem() is None and "delta_time" in dialog.hint.text()
-    assert dialog.values() == ("on_update", None, "tick", False)
+    assert dialog.values() == ("on_update", None, "tick", None)
 
     dialog.event.setCurrentText("Mouse dragged")
     dialog.button.setCurrentText("(any button)")
     dialog.position.setChecked(True)
     dialog.method.setCurrentText("player.drag_to")
-    assert "drag_to(x, y)" in dialog.hint.text()
-    assert dialog.values() == ("on_mouse_drag", None, "player.drag_to", True)
+    assert "drag_to(x, y)" in dialog.hint.text() and "model_position(x, y)" in dialog.hint.text()
+    assert dialog.values() == ("on_mouse_drag", None, "player.drag_to", "model_position")
+    window.run_edit(cw.add_binding, *dialog.values())
+    assert "model_x, model_y = self.my_view.model_position(x, y)" in (tmp_path / "gamecontroller.py").read_text()
     dialog.event.setCurrentText("Key pressed")
     assert dialog.button.findText("(any button)") == -1
 
     window.run_edit(cw.add_binding, "on_key_press", "SPACE", "player.jump")
-    assert window.events.table.rowCount() == 1
-    assert window.events.table.item(0, 1).text() == "SPACE"
+    rows = {window.events.table.item(r, 1).text() for r in range(window.events.table.rowCount())}
+    assert "SPACE" in rows
     window.close()
 
 

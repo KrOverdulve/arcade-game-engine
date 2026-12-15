@@ -325,48 +325,79 @@ def test_edits_keep_student_comments(teller):
     assert "        # the big circle, centred\n        cirkelview.center_x = 210  # middle\n" in text
 
 
-def test_mouse_motion_passes_position_to_the_model(game):
+def test_mouse_position_is_translated_by_the_view(game):
+    """Rule 3: the model never gets pixels; the main view translates them for the controller."""
     edit(game, cw.add_game_object, "Walker", x=0, y=0)
-    edit(game, cw.add_binding, "on_mouse_motion", None, "walker.follow", pass_position=True)
-    edit(game, cw.add_binding, "on_mouse_motion", None, "walker.follow", pass_position=True)  # no duplicate
+    edit(game, cw.add_binding, "on_mouse_motion", None, "walker.follow", translate="model_position")
+    edit(game, cw.add_binding, "on_mouse_motion", None, "walker.follow", translate="model_position")  # no duplicate
 
     assert (
         "    def on_mouse_motion(self, x: int, y: int, dx: int, dy: int):\n"
-        "        self.my_model.walker.follow(x, y)\n"
+        "        model_x, model_y = self.my_view.model_position(x, y)\n"
+        "        self.my_model.walker.follow(model_x, model_y)\n"
         "        self.my_view.refresh()\n"
     ) in (game / "gamecontroller.py").read_text()
-    assert "    def follow(self, x: int, y: int):\n        pass\n" in (game / "walker.py").read_text()
+    assert "    def follow(self, x: float, y: float):\n        pass\n" in (game / "walker.py").read_text()
+    assert (
+        "    def model_position(self, x: int, y: int) -> tuple[float, float]:\n"
+        "        # x and y are pixels in the window: return that place in the model's units,\n"
+        "        # for example a column and a row. The model never sees pixels (rule 3).\n"
+        "        return x, y\n"
+    ) in (game / "gameview.py").read_text()
 
-    [branch] = analyze(game).handlers["on_mouse_motion"].branches
+    project = analyze(game)
+    [branch] = project.handlers["on_mouse_motion"].branches
     assert (branch.kind, branch.model_calls) == ("always", ["walker.follow"])
+    assert any("still returns the pixels unchanged" in i.message for i in project.issues)
+    assert not any("Rule 3" in i.message for i in project.issues)
 
     edit(game, cw.remove_binding, "on_mouse_motion", None, "walker.follow")
     assert "on_mouse_motion" not in analyze(game).handlers
+    assert "model_position" in analyze(game).classes["GameView"].methods  # the student's view code stays
 
 
 def test_mouse_drag_with_and_without_button(game):
-    edit(game, cw.add_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "paint", pass_position=True)
+    edit(game, cw.add_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "paint", translate="model_position")
+    edit(game, cw.add_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "mark", translate="model_position")
     edit(game, cw.add_binding, "on_mouse_drag", None, "drag")
     controller = (game / "gamecontroller.py").read_text()
     assert (
         "    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int):\n"
         "        if buttons & arcade.MOUSE_BUTTON_LEFT:\n"
-        "            self.my_model.paint(x, y)\n"
+        "            model_x, model_y = self.my_view.model_position(x, y)\n"
+        "            self.my_model.paint(model_x, model_y)\n"
+        "            self.my_model.mark(model_x, model_y)\n"
         "            self.my_view.refresh()\n"
         "        self.my_model.drag()\n"
         "        self.my_view.refresh()\n"
     ) in controller
     branches = analyze(game).handlers["on_mouse_drag"].branches
-    assert [(b.mouse_button, b.model_calls) for b in branches] == [("MOUSE_BUTTON_LEFT", ["paint"]), (None, ["drag"])]
+    assert [(b.mouse_button, b.model_calls) for b in branches] == [
+        ("MOUSE_BUTTON_LEFT", ["paint", "mark"]), (None, ["drag"])]
 
     edit(game, cw.remove_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "paint")
+    assert "model_x, model_y = self.my_view.model_position(x, y)" in (game / "gamecontroller.py").read_text()
+    edit(game, cw.remove_binding, "on_mouse_drag", "MOUSE_BUTTON_LEFT", "mark")
+    assert "model_x" not in (game / "gamecontroller.py").read_text()
     edit(game, cw.remove_binding, "on_mouse_drag", None, "drag")
     assert "on_mouse_drag" not in analyze(game).handlers
 
 
 def test_position_only_for_mouse_events(game):
     with pytest.raises(cw.EditError, match="Only mouse events"):
-        edit(game, cw.add_binding, "on_key_press", "UP", "up", pass_position=True)
+        edit(game, cw.add_binding, "on_key_press", "UP", "up", translate="model_position")
+
+
+def test_pixels_passed_to_the_model_are_reported(game):
+    controller = game / "gamecontroller.py"
+    edit(game, cw.add_method, "GameModel", "click")
+    controller.write_text(controller.read_text().replace("    def on_draw(self):", (
+        "    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int):\n"
+        "        self.my_model.click(x, y)\n"
+        "        self.my_view.refresh()\n\n"
+        "    def on_draw(self):")))
+    [issue] = [i for i in analyze(game).issues if "Rule 3" in i.message]
+    assert "self.my_model.click(x, y)" in issue.message and issue.severity == "warning"
 
 
 # ---------------------------------------------------------------- drawing

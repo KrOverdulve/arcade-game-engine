@@ -648,6 +648,10 @@ def _check_rules(project: Project, sources: dict[str, _Source]) -> None:
         for line, target in _assignments_to(controller, sources[controller.file.name], "self.my_model."):
             issues.append(Issue(error, controller.file, line,
                                 f"Rule 7: the controller changes the model only through methods, not `{target} = ...`."))
+        for line, call in _pixels_to_model(controller, sources[controller.file.name]):
+            issues.append(Issue(warning, controller.file, line,
+                                f"Rule 3: `{call}` gives the model pixels. Let the view translate x and y first: "
+                                "`model_x, model_y = self.my_view.model_position(x, y)`."))
 
     if project.main_file is None:
         issues.append(Issue(warning, project.folder, 0, 'No `if __name__ == "__main__":` block found.'))
@@ -671,6 +675,10 @@ def _check_rules(project: Project, sources: dict[str, _Source]) -> None:
         for method in ("refresh", "draw"):
             if method not in info.methods:
                 issues.append(Issue(error, info.file, info.line, f"Rule 4: the main view needs a {method}() method."))
+        for method in _unfinished_translations(info, sources[info.file.name]):
+            issues.append(Issue(hint, info.file, info.methods[method].line,
+                                f"{info.name}.{method} still returns the pixels unchanged: "
+                                "convert them to the model's units."))
 
     for info in project.by_role(Role.SUBVIEW):
         if "refresh" not in info.methods:
@@ -700,6 +708,49 @@ def _check_rules(project: Project, sources: dict[str, _Source]) -> None:
             if re.search(r"""["']arial\.ttf["']""", text, re.IGNORECASE):
                 issues.append(Issue(warning, source.path, number,
                                     'arial.ttf does not exist on macOS; use "assets/DejaVuSans.ttf".'))
+
+
+MOUSE_HANDLERS = ("on_mouse_press", "on_mouse_release", "on_mouse_motion", "on_mouse_drag")
+
+
+def _pixels_to_model(controller: ClassInfo, source: _Source) -> list[tuple[int, str]]:
+    """Model calls in the mouse handlers that get ``x`` or ``y``, the mouse position in pixels."""
+    found = []
+    for statement in controller.node.body.body:
+        if not (isinstance(statement, cst.FunctionDef) and statement.name.value in MOUSE_HANDLERS):
+            continue
+        for call in _calls_in(statement):
+            name = source.code(call.func)
+            if name.startswith("self.my_model.") and any(
+                    isinstance(a.value, cst.Name) and a.value.value in ("x", "y") for a in call.args):
+                found.append((source.line(call), source.code(call)))
+    return found
+
+
+def _unfinished_translations(info: ClassInfo, source: _Source) -> list[str]:
+    """Methods ``name(self, x, y)`` whose body only returns ``x, y``: a stub the designer wrote."""
+    names = []
+    for statement in info.node.body.body:
+        if not isinstance(statement, cst.FunctionDef):
+            continue
+        method = info.methods.get(statement.name.value)
+        body = statement.body.body
+        if (method and method.param_names == ["x", "y"] and len(body) == 1
+                and isinstance(body[0], cst.SimpleStatementLine) and len(body[0].body) == 1
+                and re.fullmatch(r"return\s*\(?\s*x\s*,\s*y\s*\)?", source.code(body[0].body[0]).strip())):
+            names.append(statement.name.value)
+    return names
+
+
+def _calls_in(node: cst.CSTNode) -> list[cst.Call]:
+    calls: list[cst.Call] = []
+
+    class Visitor(cst.CSTVisitor):
+        def visit_Call(self, call: cst.Call) -> None:
+            calls.append(call)
+
+    node.visit(Visitor())
+    return calls
 
 
 def _calls_self_refresh(info: ClassInfo, source: _Source) -> bool:
