@@ -105,7 +105,38 @@ class Drawing:
     image_line: int | None = None  # the line that creates the image
     image_file: str | None = None  # "assets/ship.png" when the sprite starts from a picture
     texture_line: int | None = None  # self.texture = arcade.Texture(image)
+    background_code: str | None = None  # Image.new's colour, as code: (255, 255, 255, 0), "navy", ...
     primitives: list[Primitive] = field(default_factory=list)
+
+    @property
+    def background(self) -> str | None:
+        """The background as a Pillow colour ("navy", "#102030"); None when transparent or computed."""
+        if self.background_code is None:
+            return None
+        try:
+            value = ast.literal_eval(self.background_code)
+        except (ValueError, SyntaxError):
+            return None
+        if isinstance(value, str):
+            return value
+        if isinstance(value, tuple) and len(value) in (3, 4) and all(isinstance(v, int) for v in value):
+            if len(value) == 4 and value[3] == 0:
+                return None
+            return "#{:02x}{:02x}{:02x}".format(*value[:3])
+        return None
+
+    @property
+    def background_editable(self) -> bool:
+        """A transparent or plain-colour background of an Image.new (not a picture)."""
+        if self.image_file is not None or self.image_line is None:
+            return False
+        if self.background_code is None or self.background is not None:
+            return True
+        try:
+            value = ast.literal_eval(self.background_code)
+        except (ValueError, SyntaxError):
+            return False
+        return isinstance(value, tuple) and len(value) == 4 and value[3] == 0
 
     @property
     def understood(self) -> bool:
@@ -125,6 +156,8 @@ def read_drawing(refresh: cst.FunctionDef, code, line) -> Drawing:
             value = code(small.value)
             if value.startswith(("Image.new(", "Image.open(")):
                 drawing.image_line = line(statement)
+                if value.startswith("Image.new(") and isinstance(small.value, cst.Call) and len(small.value.args) >= 3:
+                    drawing.background_code = code(small.value.args[2].value)
                 if value.startswith("Image.open("):
                     call = _first_call(small.value)
                     if call is not None and call.args:

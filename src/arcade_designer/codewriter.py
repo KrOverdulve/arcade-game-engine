@@ -1197,6 +1197,26 @@ def clear_image(changes: ChangeSet, project: Project, view_class: str) -> None:
     _refresh_edit(changes, info, edit)
 
 
+def set_background(changes: ChangeSet, project: Project, view_class: str, color: str | None) -> None:
+    """The colour the sprite's image starts with: a Pillow colour, or None for transparent."""
+    info = _subview_drawing(project, view_class)
+    if info.drawing.image_file is not None:
+        raise EditError(f"{view_class} starts from a picture; remove the picture to give it a background colour.")
+    code = "(255, 255, 255, 0)" if color in (None, "") else _color_code(color)
+
+    def edit(module, statements, draw_indexes):
+        index, assign = _image_statement(module, statements)
+        call = assign.value
+        if not (isinstance(call, cst.Call) and _code(module, call.func) == "Image.new" and len(call.args) >= 2):
+            raise EditError(f"{view_class}.refresh() does not start from Image.new(...).")
+        args = list(call.args[:2]) + [cst.Arg(cst.parse_expression(code))] + list(call.args[3:])
+        statements[index] = statements[index].with_changes(
+            body=[assign.with_changes(value=call.with_changes(args=_fix_commas(args)))])
+        return statements
+
+    _refresh_edit(changes, info, edit)
+
+
 def _image_statement(module: cst.Module, statements: list) -> tuple[int, cst.Assign]:
     for index, statement in enumerate(statements):
         found = _assign_target(module, statement)

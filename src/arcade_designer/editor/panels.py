@@ -293,6 +293,7 @@ class PropertiesPanel(QScrollArea):
         picture.addWidget(choose)
         picture.addWidget(clear)
         layout.addLayout(picture)
+        layout.addWidget(self._background_row(view_class, drawing))
 
         hint = QLabel("Drag a shape from the Shapes panel onto the sprite. Coordinates are pixels in the "
                       "sprite's image, from its top-left corner (Pillow).")
@@ -399,6 +400,40 @@ class PropertiesPanel(QScrollArea):
         clear.setToolTip(f"No {name}")
         clear.setEnabled(value is not None)
         clear.clicked.connect(lambda: update(**{name: None}))
+        box.addWidget(button, 1)
+        box.addWidget(clear)
+        return row
+
+    def _background_row(self, view_class: str, drawing) -> QWidget:
+        row = QWidget()
+        box = QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(QLabel("Background:"))
+        value = drawing.background
+        color = parse_pil_color(value)
+        if drawing.image_file is not None:
+            text, tip = "the picture", "Remove the picture to give the sprite a background colour."
+        elif not drawing.background_editable:
+            text, tip = "computed", f"Image.new(..., {drawing.background_code}) is computed in the code: change it there."
+        else:
+            text, tip = value or "transparent", "The colour the sprite's image starts with, under its shapes."
+        button = QPushButton(text)
+        button.setToolTip(tip)
+        button.setEnabled(drawing.background_editable)
+        if color is not None:
+            button.setStyleSheet(f"background: {color.name()}; color: {'black' if color.lightness() > 128 else 'white'}")
+
+        def choose() -> None:
+            chosen = QColorDialog.getColor(color or QColor("white"), self, "Background colour")
+            if chosen.isValid():
+                self.editor.run_edit(cw.set_background, view_class, pil_color(chosen))
+
+        button.clicked.connect(choose)
+        clear = QPushButton("×")
+        clear.setFixedWidth(28)
+        clear.setToolTip("Transparent")
+        clear.setEnabled(drawing.background_editable and value is not None)
+        clear.clicked.connect(lambda: self.editor.run_edit(cw.set_background, view_class, None))
         box.addWidget(button, 1)
         box.addWidget(clear)
         return row

@@ -412,6 +412,19 @@ def test_pixels_passed_to_the_model_are_reported(game):
 # ---------------------------------------------------------------- drawing
 
 
+def test_sprite_background_colour(game):
+    edit(game, cw.add_game_object, "Tile", x=0, y=0, width=40, height=40)
+    assert analyze(game).classes["TileView"].drawing.background is None  # transparent
+    edit(game, cw.set_background, "TileView", "navy")
+    assert 'image = Image.new("RGBA", (self.sprite_width, self.sprite_height), "navy")' in (game / "tileview.py").read_text()
+    drawing = analyze(game).classes["TileView"].drawing
+    assert drawing.background == "navy" and drawing.background_editable
+    edit(game, cw.set_background, "TileView", None)
+    assert "(255, 255, 255, 0))" in (game / "tileview.py").read_text()
+    with pytest.raises(cw.EditError, match="not a colour"):
+        edit(game, cw.set_background, "TileView", "nope")
+
+
 def test_primitives_in_course_style(game):
     edit(game, cw.add_game_object, "Ship", x=100, y=100, width=80, height=60)
     edit(game, cw.add_primitive, "ShipView", "rectangle", (10, 20, 70, 50), fill="red", outline="black", width=2)

@@ -89,6 +89,9 @@ like `draw.rectangle(...)` in Pillow.
 **Picture: Choose…** lets the sprite start from a picture (it is copied into `assets/`).
 Shapes are drawn on top of it.
 
+**Background** gives the sprite a colour to start from, under its shapes; **×** makes it
+transparent again. It is the last argument of `Image.new(...)` in `refresh()`.
+
 Shapes that you make depend on the model in the code, such as a circle whose radius is
 `self.model.lives * 10`, show a 🔒: the designer shows them but leaves them to you.
 
