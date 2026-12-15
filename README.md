@@ -16,6 +16,9 @@ python3.13 -m venv .venv
 .venv/bin/pytest
 ```
 
+Run the `pip install -e` line again after pulling changes that touch `pyproject.toml`
+(for example new commands such as `arcade-designer-gui`).
+
 ## Usage
 
 The visual editor:
@@ -25,7 +28,8 @@ arcade-designer-gui            # asks for a folder
 arcade-designer-gui mygame     # opens a folder; offers to generate the starter code the first time
 ```
 
-Drag game objects on the canvas, drag shapes (rectangle, ellipse, circle, line, text) onto them,
+Drag game objects on the canvas, drag shapes (rectangle, ellipse, circle, line, text) onto them
+and then move and resize those shapes inside the selected sprite,
 choose pictures, edit model properties and bind keys, mouse events and `on_update` in the panels: every change is written into the code at once. Edit the code in
 PyCharm at the same time: the designer reloads when a `.py` file changes. Sprites whose
 position is computed in code are shown with a lock and cannot be dragged. To preview and run

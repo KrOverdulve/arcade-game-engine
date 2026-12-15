@@ -14,6 +14,7 @@ one that depends on the model (``radius`` above) is shown but left to the code.
 """
 
 import ast
+import re
 from dataclasses import dataclass, field
 
 import libcst as cst
@@ -57,6 +58,20 @@ class Primitive:
             if isinstance(first, (tuple, list)) and len(first) == 2 and all(_is_point(p) for p in first):
                 return (float(first[0][0]), float(first[0][1]), float(first[1][0]), float(first[1][1]))
         return None
+
+    @property
+    def extent(self) -> tuple[float, float, float, float] | None:
+        """What the primitive covers on screen, normalised (left <= right): text gets an estimated size."""
+        bounds = self.bounds
+        if bounds is None:
+            return None
+        left, top, right, bottom = bounds
+        if self.kind == "text":
+            match = re.search(r"(\d+(?:\.\d+)?)\s*\)\s*$", self.options.get("font", ""))
+            size = float(match.group(1)) if match else 11.0
+            characters = len(self.text) if self.text is not None else 4
+            return left, top, left + max(characters, 1) * size * 0.6, top + size * 1.2
+        return min(left, right), min(top, bottom), max(left, right), max(top, bottom)
 
     @property
     def editable(self) -> bool:

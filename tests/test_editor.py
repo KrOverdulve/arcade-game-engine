@@ -234,3 +234,85 @@ def test_drop_shape_on_sprite_and_edit_it(qapp, tmp_path):
     window.remove_primitive("ShipView", 0)
     assert [p.kind for p in window.project.classes["ShipView"].drawing.primitives] == ["text"]
     window.close()
+
+
+def _mouse(window: MainWindow, kind, point, modifiers=None) -> None:
+    """Send a real mouse event to the canvas's viewport at ``point``."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    view = window.canvas
+    button = Qt.MouseButton.LeftButton
+    buttons = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseButtonRelease else button
+    event = QMouseEvent(kind, point, view.viewport().mapToGlobal(point), button, buttons,
+                        modifiers or Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(view.viewport(), event)
+    QApplication.processEvents()
+
+
+def _at(window: MainWindow, item: SpriteItem, x: float, y: float):
+    """(x, y) in the item's image, as a viewport point."""
+    from PySide6.QtCore import QPointF
+
+    return QPointF(window.canvas.mapFromScene(item.mapToScene(item.to_item(x, y))))
+
+
+def _click(window, item, x, y):
+    from PySide6.QtCore import QEvent
+
+    _mouse(window, QEvent.Type.MouseButtonPress, _at(window, item, x, y))
+    _mouse(window, QEvent.Type.MouseButtonRelease, _at(window, item, x, y))
+
+
+def _drag(window, item, start, end, modifiers=None):
+    from PySide6.QtCore import QEvent
+
+    # Every point is computed before the drag starts: the item may move under the mouse.
+    points = [_at(window, item, start[0] + (end[0] - start[0]) * t / 4, start[1] + (end[1] - start[1]) * t / 4)
+              for t in range(5)]
+    _mouse(window, QEvent.Type.MouseButtonPress, points[0], modifiers)
+    for point in points[1:]:
+        _mouse(window, QEvent.Type.MouseMove, point, modifiers)
+    _mouse(window, QEvent.Type.MouseButtonRelease, points[-1], modifiers)
+
+
+def test_drag_shapes_on_the_canvas(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+
+    init_project(tmp_path)
+    window = MainWindow(tmp_path)
+    window.resize(1000, 800)
+    window.show()
+    window.run_edit(cw.add_game_object, "Ship", x=400, y=300, width=100, height=80)
+    window.run_edit(cw.add_primitive, "ShipView", "rectangle", (0, 0, 100, 80), fill="gray")  # background
+    window.run_edit(cw.add_primitive, "ShipView", "rectangle", (10, 20, 50, 60), fill="royalblue")
+    wait_for_preview(window)
+    [item] = sprite_items(window)
+    window.canvas.fitInView(item, Qt.AspectRatioMode.KeepAspectRatio)
+
+    # The first click selects the sprite; nothing moves.
+    _click(window, item, 30, 40)
+    assert window.selection == ("placement", "ship_view")
+    [item] = sprite_items(window)
+
+    # Dragging the small rectangle moves it (snapped to 5), not the sprite or the background.
+    _drag(window, item, (30, 40), (52, 47))
+    wait_for_preview(window)
+    code = (tmp_path / "shipview.py").read_text()
+    assert 'draw.rectangle((30, 25, 70, 65), fill="royalblue")' in code
+    assert 'draw.rectangle((0, 0, 100, 80), fill="gray")' in code
+    assert window.primitive_index == 1
+    assert "ship_view.center_x = 400" in (tmp_path / "gameview.py").read_text()
+
+    # Dragging its bottom-right handle resizes it.
+    [item] = sprite_items(window)
+    _drag(window, item, (70, 65), (90, 75))
+    wait_for_preview(window)
+    assert 'draw.rectangle((30, 25, 90, 75), fill="royalblue")' in (tmp_path / "shipview.py").read_text()
+
+    # Shift-drag still moves the whole sprite.
+    [item] = sprite_items(window)
+    _drag(window, item, (50, 50), (70, 50), Qt.KeyboardModifier.ShiftModifier)
+    wait_for_preview(window)
+    assert "ship_view.center_x = 420" in (tmp_path / "gameview.py").read_text()
+    window.close()

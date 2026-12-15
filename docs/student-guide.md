@@ -78,8 +78,12 @@ Never pixels or colours (rule 1).
 ## 6. Drawing
 
 Drag a **Rectangle, Ellipse, Circle, Line or Text** from the Shapes panel onto a sprite.
-Select a shape in the **Drawing** list to change its position, colours, line width or
-text. Coordinates are pixels in the sprite's own image, from its top-left corner, exactly
+Once the sprite is selected, its shapes get a pink dotted outline. **Click a shape** to
+select it and **drag** it to move it; drag one of its white **handles** to make it bigger
+or smaller (a line has a handle at each end). **Shift-drag** moves the whole sprite
+instead. A shape that fills the whole sprite, like a background, is only dragged after you
+select it in the **Drawing** list. The list also lets you type its position, colours, line
+width or text. Coordinates are pixels in the sprite's own image, from its top-left corner, exactly
 like `draw.rectangle(...)` in Pillow.
 
 **Picture: Choose…** lets the sprite start from a picture (it is copied into `assets/`).

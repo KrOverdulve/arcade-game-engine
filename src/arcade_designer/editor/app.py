@@ -87,6 +87,8 @@ class MainWindow(QMainWindow):
         self.canvas.selection_changed.connect(self._canvas_selection)
         self.canvas.edited.connect(self.apply_geometry, Qt.ConnectionType.QueuedConnection)
         self.canvas.primitive_dropped.connect(self.drop_primitive, Qt.ConnectionType.QueuedConnection)
+        self.canvas.primitive_selected.connect(lambda _placement, index: self.select_primitive(index))
+        self.canvas.primitive_edited.connect(self.move_primitive, Qt.ConnectionType.QueuedConnection)
         layout.addWidget(self.banner)
         layout.addWidget(self.canvas)
         self.setCentralWidget(center)
@@ -308,10 +310,10 @@ class MainWindow(QMainWindow):
             return
         view = self.project.classes.get(placement.view_class)
         drawing = view.drawing if view else None
-        bounds = [p.bounds for p in drawing.primitives] if drawing else []
-        if self.primitive_index is not None and self.primitive_index >= len(bounds):
+        primitives = drawing.primitives if drawing else []
+        if self.primitive_index is not None and self.primitive_index >= len(primitives):
             self.primitive_index = None
-        self.canvas.set_primitives(placement.variable, bounds, self.primitive_index)
+        self.canvas.set_primitives(placement.variable, primitives, self.primitive_index)
 
     def _show_issues(self) -> None:
         errors = self.issues.show_issues(self.project, self.preview_error)
@@ -457,6 +459,14 @@ class MainWindow(QMainWindow):
         self.primitive_index = count
         if not self.run_edit(cw.add_primitive, placement.view_class, kind, **values):
             self.primitive_index = None
+
+    def move_primitive(self, placement: Placement | None, index: int, bounds: tuple) -> None:
+        """A shape dragged or resized on the canvas: write its new position into refresh()."""
+        if placement is None or self.project is None:
+            return
+        self.primitive_index = index
+        if self.run_edit(cw.update_primitive, placement.view_class, index, bounds=tuple(bounds)) is None:
+            self._show_primitive_outlines()  # put the outline back where the code says it is
 
     def add_primitive_to_selection(self, kind: str) -> None:
         placement = self._selected_placement()
