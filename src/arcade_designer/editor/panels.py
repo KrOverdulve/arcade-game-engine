@@ -129,7 +129,8 @@ WINDOW_SWITCH_HELP = {
     "center_window": "The window opens in the middle of the screen.",
     "vsync": "Draw in step with the screen, which avoids tearing but limits the frame rate.",
     "antialiasing": "Smooth the edges of shapes.",
-    "pixel_perfect": "Ignore the screen's scaling: one game pixel is one screen pixel (the window may look smaller).",
+    "pixel_perfect": "Leave this off. On high-DPI screens (Retina Macs, scaled Windows laptops) the game is "
+                     "drawn at a smaller size in the corner of the window.",
 }
 
 

@@ -9,7 +9,7 @@ class GameController(arcade.Window):
     my_view: GameView
 
     def __init__(self, model: GameModel, view: GameView):
-        super().__init__($width, $height, "$title", resizable=True, pixel_perfect=True)
+        super().__init__($width, $height, "$title", resizable=True)
         arcade.set_background_color(arcade.color.$background)
         self.my_model = model
         self.my_view = view

@@ -45,7 +45,9 @@ def test_course_example_single_subview():
 
     assert messages(project, Severity.ERROR) == []
     assert messages(project, Severity.WARNING) == [
-        'cirkelview.py: arial.ttf does not exist on macOS; use "assets/DejaVuSans.ttf".'
+        "tellercontroller.py: pixel_perfect=True: on high-DPI screens (Retina Macs, scaled Windows laptops) "
+        "the game is drawn smaller, in the corner of the window. Leave it out.",
+        'cirkelview.py: arial.ttf does not exist on macOS; use "assets/DejaVuSans.ttf".',
     ]
     assert messages(project, Severity.HINT) == [
         "cirkelview.py: Expose `font` at the top of CirkelView with a type hint (5.7.1)."
@@ -80,7 +82,8 @@ def test_course_example_sprite_list_and_events():
     assert project.handlers["on_update"].params == ["delta_time"]
 
     assert project.classes["TellerModel"].methods["tick"].returns == "bool"
-    assert [i for i in project.issues if i.severity != Severity.HINT] == []
+    # The course example uses pixel_perfect=True, which draws the game too small on high-DPI screens.
+    assert [i.message[:19] for i in project.issues if i.severity != Severity.HINT] == ["pixel_perfect=True:"]
 
 
 def test_rule_violations_are_reported():

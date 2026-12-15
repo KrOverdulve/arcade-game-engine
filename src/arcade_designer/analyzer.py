@@ -648,6 +648,10 @@ def _check_rules(project: Project, sources: dict[str, _Source]) -> None:
         for line, target in _assignments_to(controller, sources[controller.file.name], "self.my_model."):
             issues.append(Issue(error, controller.file, line,
                                 f"Rule 7: the controller changes the model only through methods, not `{target} = ...`."))
+        if project.window.options.get("pixel_perfect") == "True":
+            issues.append(Issue(warning, controller.file, project.window.line,
+                                "pixel_perfect=True: on high-DPI screens (Retina Macs, scaled Windows laptops) "
+                                "the game is drawn smaller, in the corner of the window. Leave it out."))
         for line, call in _pixels_to_model(controller, sources[controller.file.name]):
             issues.append(Issue(warning, controller.file, line,
                                 f"Rule 3: `{call}` gives the model pixels. Let the view translate x and y first: "
