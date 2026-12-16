@@ -64,7 +64,9 @@ course rules are broken; it exits with code 1 when there are errors.
 Build on the system you build for. GitHub Actions does it for you: `tests.yml` runs the
 tests on every push, and `release.yml` runs when you push a tag such as `v0.2.0`. It builds
 the app for macOS (Apple Silicon) and Windows, checks each built app with the smoke
-test, and publishes the zips as a GitHub release. (Actions > Release > **Run workflow** builds
+test, and publishes the zips as a GitHub release. Each platform publishes its own zip as
+soon as it is ready, so if one of them fails (or waits forever for a macOS runner), the
+release still has the other; rerun the failed job later to add it. (Actions > Release > **Run workflow** builds
 and checks the apps without releasing them; the zips are then under the run's Artifacts.)
 
 ```sh

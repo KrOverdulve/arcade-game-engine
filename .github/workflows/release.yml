@@ -1,7 +1,9 @@
 # A tag such as v0.2.0 builds the standalone app for macOS and Windows, checks that each
 # built app can make a game (with its own .venv and arcade) and preview it, and publishes
-# the zipped apps as a GitHub release. Run it by hand (Actions > Release > Run workflow)
-# to build and check the apps without releasing them.
+# each zipped app in a GitHub release as soon as it is ready. The platforms do not wait for
+# each other: if one fails or never gets a runner, the release still has the other app.
+# Run it by hand (Actions > Release > Run workflow) to build and check the apps without
+# releasing them. The tests are not repeated here: tests.yml runs them on every push.
 name: Release
 
 on:
@@ -13,20 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest -q
-        env:
-          QT_QPA_PLATFORM: offscreen
-
   build:
-    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +23,8 @@ jobs:
           - os: macos-latest       # Apple Silicon only: Intel Macs can use the pip install
           - os: windows-latest
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -56,22 +47,13 @@ jobs:
           name: app-${{ matrix.os }}
           path: dist/*.zip
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: app-*
-          merge-multiple: true
-          path: apps
-      - name: Publish the release
+      # The first app to finish creates the release; the other one adds itself to it.
+      - name: Publish the app in the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" apps/*.zip
-          --repo "$GITHUB_REPOSITORY" --title "Arcade Designer $GITHUB_REF_NAME" --generate-notes
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" \
+            --title "Arcade Designer $GITHUB_REF_NAME" --generate-notes \
+          || gh release upload "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber
