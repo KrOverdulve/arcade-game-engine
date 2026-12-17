@@ -13,7 +13,7 @@ tick *Add python.exe to PATH*) and **PyCharm**. Then install the designer **once
 part of your games.
 
 **The app (easiest).** Your teacher gives you a zip, such as
-`Arcade-Designer-0.1.0-macOS-arm64.zip` or `Arcade-Designer-0.1.0-Windows-x64.zip`.
+`Arcade-Designer-0.1.3-macOS-arm64.zip` or `Arcade-Designer-0.1.3-Windows-x64.zip`.
 
 * **macOS** (a Mac with an Apple M1 or newer chip; on an older Intel Mac, use pip below):
   unzip it and drag **Arcade Designer** into **Applications**. The app is not signed by
@@ -24,12 +24,12 @@ part of your games.
 * **Windows:** unzip it, for example into your Documents, and start
   **Arcade Designer.exe** in the folder. If Windows warns you, click **More info > Run anyway**.
 
-**Or with pip,** if your teacher gives you a file such as `arcade_designer-0.1.0-py3-none-any.whl`.
+**Or with pip,** if your teacher gives you a file such as `arcade_designer-0.1.3-py3-none-any.whl`.
 In a terminal, in the folder with that file:
 
 ```sh
 python3.13 -m venv ~/arcade-designer                                    # Windows: py -3.13 -m venv %USERPROFILE%\arcade-designer
-~/arcade-designer/bin/pip install arcade_designer-0.1.0-py3-none-any.whl  # Windows: %USERPROFILE%\arcade-designer\Scripts\pip ...
+~/arcade-designer/bin/pip install arcade_designer-0.1.3-py3-none-any.whl  # Windows: %USERPROFILE%\arcade-designer\Scripts\pip ...
 ```
 
 and start it with `~/arcade-designer/bin/arcade-designer-gui`

@@ -103,11 +103,11 @@ it. Students install the designer, for example, with:
 
 ```sh
 python3.13 -m venv ~/arcade-designer                                  # Windows: py -3.13 -m venv %USERPROFILE%\arcade-designer
-~/arcade-designer/bin/pip install arcade_designer-0.1.0-py3-none-any.whl
+~/arcade-designer/bin/pip install arcade_designer-0.1.3-py3-none-any.whl
 ~/arcade-designer/bin/arcade-designer-gui                              # Windows: %USERPROFILE%\arcade-designer\Scripts\arcade-designer-gui
 ```
 
-(`pipx install arcade_designer-0.1.0-py3-none-any.whl` does the same, for students who have pipx.)
+(`pipx install arcade_designer-0.1.3-py3-none-any.whl` does the same, for students who have pipx.)
 
 ## Architecture
 
