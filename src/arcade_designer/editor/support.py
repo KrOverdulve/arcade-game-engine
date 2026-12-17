@@ -94,9 +94,9 @@ MOUSE_BUTTONS = ["MOUSE_BUTTON_LEFT", "MOUSE_BUTTON_RIGHT", "MOUSE_BUTTON_MIDDLE
 
 @cache
 def key_names() -> list[str]:
-    import arcade.key
+    from ..arcade_keys import KEYS
 
-    available = {name for name in dir(arcade.key) if name.isupper() and not name.startswith(("MOD_", "MOTION_"))}
+    available = set(KEYS)
     common = [k for k in COMMON_KEYS if k in available]
     return common + sorted(available - set(common))
 

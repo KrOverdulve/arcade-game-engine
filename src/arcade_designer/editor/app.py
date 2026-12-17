@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
@@ -25,7 +26,7 @@ from ..analyzer import Placement, Project, analyze
 from ..preview import Preview, run_preview
 from ..scaffold import ARCADE_REQUIREMENT, CONFIG_FILE, adopt_project, init_project, is_initialized, project_python
 from .canvas import Canvas
-from .dialogs import BindingDialog, GameObjectDialog
+from .dialogs import BindingDialog, GameObjectDialog, MethodDialog, PropertyDialog
 from .panels import (WINDOW, EventsPanel, HierarchyPanel, IssuesPanel, PropertiesPanel, ShapesPalette,
                      model_key, placement_key, shape_key)
 from .support import open_in_editor, parse_color
@@ -580,10 +581,27 @@ class MainWindow(QMainWindow):
         sprites = len(self.last_good.sprites) if self.last_good else 0
         if error is None and sprites == 0:
             error = "no sprites were drawn"
+        if error is None:
+            error = self._open_every_dialog()
         report = [f"python: {self.python_description()}", f"sprites: {sprites}",
                   "result: ok" if error is None else f"result: failed: {error}", "", self.output.toPlainText()]
         target.with_suffix(".txt").write_text("\n".join(report), encoding="utf-8")
         QApplication.exit(0 if error is None else 1)
+
+    def _open_every_dialog(self) -> str | None:
+        """Smoke test: build each dialog, which in the app can fail where the tests cannot (no arcade)."""
+        model = self.project.main_model if self.project else None
+        makers = {"Bind event": lambda: BindingDialog(self.project, self),
+                  "Add game object": lambda: GameObjectDialog(self.project, self)}
+        if model:
+            makers["Add property"] = lambda: PropertyDialog(self.project, model, self)
+            makers["Add method"] = lambda: MethodDialog(self.project, model, self)
+        for name, make in makers.items():
+            try:
+                make().deleteLater()
+            except Exception as problem:  # report every failure, not only the expected ones
+                return f"the {name} dialog does not open: {problem!r}"
+        return None
 
     def _show_scene(self) -> None:
         project = self.project
@@ -881,12 +899,28 @@ def _round_or(value: float | None) -> int | None:
     return round(value) if value is not None else None
 
 
+def _show_error(window: MainWindow, kind, value, trace) -> None:
+    """An unexpected error, e.g. in a button's handler: the built app has no terminal to print it in."""
+    text = "".join(traceback.format_exception(kind, value, trace))
+    if sys.stderr is not None:
+        sys.stderr.write(text)
+    if window.smoke_test is not None:
+        window._finish_smoke_test(f"unexpected error: {value!r}")
+        return
+    box = QMessageBox(QMessageBox.Icon.Critical, "Something went wrong",
+                      f"The designer ran into a problem it did not expect:\n\n{value!r}\n\n"
+                      "Please tell your teacher what you were doing, with the details below.", parent=window)
+    box.setDetailedText(text)
+    box.exec()
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv if argv is None else argv
     app = QApplication(argv)
     app.setApplicationName("Arcade Designer")
     folder = Path(argv[1]) if len(argv) > 1 else None
     window = MainWindow()
+    sys.excepthook = lambda kind, value, trace: _show_error(window, kind, value, trace)
     window.show()
     smoke = os.environ.get("ARCADE_DESIGNER_SMOKE_TEST")
     if smoke and folder is not None:

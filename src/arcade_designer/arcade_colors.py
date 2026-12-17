@@ -1,6 +1,6 @@
 """The colours of ``arcade.color``, so the designer does not have to import arcade itself.
 
-Generated from arcade (see tests/test_arcade_colors.py, which checks it still matches).
+Generated from arcade (see tests/test_arcade_tables.py, which checks it still matches).
 """
 
 COLORS: dict[str, tuple[int, int, int, int]] = {
