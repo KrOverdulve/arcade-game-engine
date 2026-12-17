@@ -41,6 +41,7 @@ def main() -> None:
             original_init(self, *args, **kwargs)
 
         arcade.Sprite.__init__ = recording_init
+        _forgive_font_names()
 
         model_type = getattr(__import__(model_module), model_class)
         view_type = getattr(__import__(view_module), view_class)
@@ -81,6 +82,36 @@ def main() -> None:
 
 SHAPES = ("rectangle", "rounded_rectangle", "ellipse", "circle", "line", "polygon", "regular_polygon",
           "text", "arc", "chord", "pieslice", "point")
+
+
+FONT_FOLDERS = ("/System/Library/Fonts", "/Library/Fonts", "~/Library/Fonts",
+                "/usr/share/fonts", "~/.local/share/fonts", "~/.fonts")
+
+
+def _forgive_font_names() -> None:
+    """``ImageFont.truetype("arial.ttf")`` works on Windows only: elsewhere the file is
+    Arial.ttf, or missing. For the preview, find a font by name whatever its capitals, so
+    code written on Windows still shows. (The designer warns about it: the game itself
+    still needs a font that exists on every computer.)"""
+    from PIL import ImageFont
+
+    original = ImageFont.truetype
+
+    def truetype(font=None, *args, **kwargs):
+        try:
+            return original(font, *args, **kwargs)
+        except OSError:
+            if not isinstance(font, str) or os.sep in font or "/" in font:
+                raise
+            wanted = font.lower()
+            for folder in FONT_FOLDERS:
+                for root, _, files in os.walk(os.path.expanduser(folder)):
+                    for name in files:
+                        if name.lower() == wanted:
+                            return original(os.path.join(root, name), *args, **kwargs)
+            raise
+
+    ImageFont.truetype = truetype
 
 
 def _record_shapes(sprites: list, folder: Path) -> dict[int, list[dict]]:
