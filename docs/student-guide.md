@@ -59,6 +59,9 @@ same `.venv`, so the game runs the same in both. A folder without one gets a
 The designer only asks this once per folder (it remembers it in `.arcade_designer.json`).
 A folder that already has code is opened as it is.
 
+The next time you start the designer, it opens the game you had open last. The little
+arrow next to **Open folder** lists your recent games, so you can switch between them.
+
 ## 3. The screen
 
 * **Canvas** (middle): your game window as it will look. It really runs your model and

@@ -571,3 +571,54 @@ def test_git_buttons_are_checked_in_the_background(qapp, tmp_path):
     wait_until(lambda: window.commit_action.isVisible())
     assert not window.git_init_action.isVisible()
     window.close()
+
+
+def test_recent_games_are_remembered_and_listed(qapp, tmp_path, monkeypatch):
+    from arcade_designer import recent
+    from arcade_designer.editor import app as app_module
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for folder in (first, second):
+        folder.mkdir()
+        init_project(folder)
+    window = MainWindow(first)
+    window.open_folder(second)
+    assert recent.recent_folders() == [second.resolve(), first.resolve()]
+
+    window._fill_recent_menu()
+    entries = [a for a in window.recent_menu.actions() if a.text().startswith(("first", "second"))]
+    assert [a.text().split()[0] for a in entries] == ["second", "first"]
+    assert not entries[0].isEnabled()  # the open one
+    entries[1].trigger()
+    assert window.folder == first.resolve()
+    window.close()
+
+    # The folder dialog starts in the last game, and a new designer opens it straight away.
+    seen = {}
+    monkeypatch.setattr(app_module.QFileDialog, "getExistingDirectory",
+                        lambda parent, title, start: seen.setdefault("start", start) and "")
+    fresh = MainWindow()
+    fresh.choose_folder()
+    assert seen["start"] == str(first.resolve())
+    fresh.close()
+
+    opened = []
+    monkeypatch.setattr(app_module.QApplication, "exec", lambda self=None: 0)
+    monkeypatch.setattr(app_module.MainWindow, "open_folder", lambda self, f: opened.append(f) or True)
+    monkeypatch.setattr(app_module.sys, "excepthook", app_module.sys.excepthook)
+    app_module.main(["designer"])
+    assert opened == [first.resolve()]
+
+
+def test_recent_list_skips_folders_that_are_gone(tmp_path):
+    from arcade_designer import recent
+
+    kept, gone = tmp_path / "kept", tmp_path / "gone"
+    kept.mkdir()
+    gone.mkdir()
+    recent.remember(kept)
+    recent.remember(gone)
+    gone.rmdir()
+    assert recent.recent_folders() == [kept.resolve()]
+    recent.forget()
+    assert recent.last_folder() is None

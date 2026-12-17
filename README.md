@@ -121,6 +121,7 @@ python3.13 -m venv ~/arcade-designer                                  # Windows:
 | `editor/` | the PySide6 editor: canvas, panels, dialogs |
 | `history.py` | undo and redo of the designer's own edits |
 | `gitrepo.py` | commit everything, pull and push |
+| `recent.py` | the recent games, so the designer reopens the last one |
 | `environment.py` | creates a game's `.venv` with arcade |
 | `view_expressions.py` | checks and suggests shape values that follow the model |
 

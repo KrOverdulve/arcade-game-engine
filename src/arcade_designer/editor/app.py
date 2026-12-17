@@ -17,9 +17,9 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDialog, QLabel, QMainWindow, QMessageBox,
-                               QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+                               QMenu, QPlainTextEdit, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
-from .. import codewriter as cw, environment, gitrepo
+from .. import codewriter as cw, environment, gitrepo, recent
 from ..history import History, HistoryError, snapshot
 from .. import naming
 from ..analyzer import Placement, Project, analyze
@@ -137,6 +137,12 @@ class MainWindow(QMainWindow):
         toolbar = self.addToolBar("Main")
         toolbar.setMovable(False)
         self.open_action = self._action(toolbar, "Open folder…", self.choose_folder, QKeySequence.StandardKey.Open)
+        self.recent_menu = QMenu("Recent games", self)
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.open_action.setMenu(self.recent_menu)
+        open_button = toolbar.widgetForAction(self.open_action)
+        if isinstance(open_button, QToolButton):
+            open_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)  # click opens, arrow lists
         toolbar.addSeparator()
         self.add_action = self._action(toolbar, "Add game object…", self.add_game_object, "Ctrl+N")
         toolbar.addSeparator()
@@ -374,9 +380,23 @@ class MainWindow(QMainWindow):
     # ================================================================== opening
 
     def choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Choose the folder for your game")
+        start = self.folder or recent.last_folder() or Path.home()
+        folder = QFileDialog.getExistingDirectory(self, "Choose the folder for your game", str(start))
         if folder:
             self.open_folder(Path(folder))
+
+    def _fill_recent_menu(self) -> None:
+        self.recent_menu.clear()
+        folders = recent.recent_folders()
+        for folder in folders:
+            action = self.recent_menu.addAction(f"{folder.name}  —  {folder.parent}")
+            action.triggered.connect(lambda _=False, f=folder: self.open_folder(f))
+            action.setEnabled(folder != self.folder)
+        if not folders:
+            self.recent_menu.addAction("No recent games").setEnabled(False)
+        else:
+            self.recent_menu.addSeparator()
+            self.recent_menu.addAction("Clear the list", recent.forget)
 
     def open_folder(self, folder: Path) -> bool:
         """Open a project folder, offering to generate the starter code the first time."""
@@ -401,6 +421,7 @@ class MainWindow(QMainWindow):
                 new_game = True
 
         self.folder = folder
+        recent.remember(folder)
         self.history.clear()
         self.last_good = None
         self.selection = None
@@ -916,7 +937,7 @@ def _show_error(window: MainWindow, kind, value, trace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv if argv is None else argv
-    app = QApplication(argv)
+    app = QApplication.instance() or QApplication(argv)
     app.setApplicationName("Arcade Designer")
     folder = Path(argv[1]) if len(argv) > 1 else None
     window = MainWindow()
@@ -936,6 +957,8 @@ def main(argv: list[str] | None = None) -> int:
         window.create_environment()
     elif folder is not None:
         window.open_folder(folder)
+    elif (last := recent.last_folder()) is not None and is_initialized(last):
+        window.open_folder(last)  # carry on where the student stopped
     else:
         QTimer.singleShot(0, window.choose_folder)
     return app.exec()
